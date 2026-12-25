@@ -36,6 +36,11 @@ After=graphical-session.target
 # the restart machinery below. If Saola ever sets its own XDG_CURRENT_DESKTOP
 # value, update this line to match it.
 ConditionEnvironment=XDG_CURRENT_DESKTOP=niri
+# A lost boot-order race must not exhaust systemd's default start-rate
+# limiter and leave the unit permanently `failed`. Retry forever rather than
+# give up after a handful of fast failures. This key belongs in [Unit]:
+# systemd ignores it in [Service].
+StartLimitIntervalSec=0
 
 [Service]
 # The program itself, not the midgard-notifications alias. The alias is for
@@ -56,10 +61,6 @@ Restart=on-failure
 # enough that a handful of retries covers a slow compositor start without
 # spamming the journal.
 RestartSec=2s
-# A lost boot-order race must not exhaust systemd's default start-rate
-# limiter and leave the unit permanently `failed`. Retry forever rather than
-# give up after a handful of fast failures.
-StartLimitIntervalSec=0
 
 [Install]
 WantedBy=graphical-session.target
