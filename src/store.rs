@@ -1511,7 +1511,7 @@ mod tests {
     fn write_temp_png(name: &str, width: u32, height: u32) -> std::path::PathBuf {
         let mut path = std::env::temp_dir();
         path.push(format!(
-            "saola-notifications-store-test-{}-{name}",
+            "ratatoskr-store-test-{}-{name}",
             std::process::id()
         ));
         let pixels = vec![0x40u8; (width * height * 4) as usize];

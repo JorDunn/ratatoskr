@@ -1,11 +1,17 @@
-# saola-notifications
+# Ratatoskr
 
-The notification system for [Saola](https://github.com/JorDunn/saola-theme), a
-Linux desktop environment built in Rust (iced 0.14 + zbus) that targets the
+The notification system for Midgard, a Linux desktop environment built in
+Rust (iced 0.14 + zbus) that targets the
 [niri](https://github.com/YaLTeR/niri) Wayland compositor. One binary serves
 three roles: the freedesktop notification daemon
 (`org.freedesktop.Notifications`), the toast popup stack, and the
 notification centre.
+
+The program and the package are called `ratatoskr`. The package also installs
+`midgard-notifications`, an alias for the program. Use the alias when another
+app starts this one: it stays the same if the program gets a new name. Up to
+version 0.2.0 this project was called `saola-notifications`; see "Moving from
+saola-notifications," below.
 
 ## Status
 
@@ -48,12 +54,50 @@ second copy of this daemon exits at once with a normal exit code,
 instead of fighting the first copy for its own bus name,
 `io.nodetwo.Midgard.Notifications1`.
 
-For a packaged install, `contrib/systemd/saola-notifications.service`
+For a packaged install, `contrib/systemd/midgard-notifications.service`
 is a `systemd --user` unit. The unit starts the daemon under a niri
 session only (see the unit file for the exact rule), and restarts the
 daemon after a failure. `contrib/aur/PKGBUILD` builds and installs the
-program, the unit, and a link that turns the unit on with no extra
-step.
+program, its alias, the unit, and a link that turns the unit on with no
+extra step.
+
+### Moving from saola-notifications
+
+Nothing here reads the old names or turns off the old unit. Do these steps by
+hand, once. `notifications.toml` keeps its name, place and settings.
+
+1. Turn off the old unit. This also stops the old daemon, which would
+   otherwise keep `org.freedesktop.Notifications` for itself:
+
+   ```bash
+   systemctl --user disable --now saola-notifications.service
+   ```
+
+2. Replace the old program.
+   - **Arch package:** build and install the new package with `makepkg -si`.
+     When pacman says that `ratatoskr` and `saola-notifications` are in
+     conflict and asks to remove the old one, answer yes. The default answer
+     is no, and it cancels the install.
+   - **By hand:** run `cargo uninstall saola-notifications`, delete
+     `~/.config/systemd/user/saola-notifications.service`, install the new
+     program, and copy `contrib/systemd/midgard-notifications.service` into
+     the same folder. Point its `ExecStart` at your program.
+
+3. Turn on the new unit:
+
+   ```bash
+   systemctl --user daemon-reload
+   systemctl --user enable --now midgard-notifications.service
+   ```
+
+   With the Arch package, `start` is enough in place of `enable --now`: the
+   package already starts the unit at each login.
+
+4. Change the old name where you wrote it yourself: a `spawn-at-startup` line
+   or key binding in your niri config, a
+   `~/.config/systemd/user/saola-notifications.service.d` folder (rename it to
+   `midgard-notifications.service.d`), or a `RUST_LOG` filter
+   (`saola_notifications=debug` is now `ratatoskr=debug`).
 
 ### Isolated tests (nested niri)
 
@@ -65,7 +109,7 @@ one shared D-Bus session bus:
 niri &                                  # a niri window opens; its own log names its Wayland socket
 export WAYLAND_DISPLAY=wayland-2        # whatever that log printed
 dbus-run-session -- bash -c '
-  ./target/release/saola-notifications &
+  ./target/release/ratatoskr &
   notify-send "Hello" "A test notification"
   niri msg layers                       # lists layer-shell surfaces this daemon created
 '
@@ -151,8 +195,10 @@ case).
   `body-markup`. An app may send Pango or HTML markup in a
   notification's body text. This daemon removes that markup before
   it shows the text.
-- `GetServerInformation() -> (ssss)` — Returns `("saola-notifications",
-  "Saola", <this daemon's version number>, "1.2")`. The value `"1.2"`
+- `GetServerInformation() -> (ssss)` — Returns `("Midgard Notifications",
+  "Midgard", <this daemon's version number>, "1.2")`. The first value says what
+  this daemon does. It is not the program's name, so an app that matches on
+  it keeps working if the program gets a new name. The value `"1.2"`
   names the version of the freedesktop specification this daemon
   implements. This value does not change with the daemon's version
   number.

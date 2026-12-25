@@ -1,4 +1,6 @@
-# systemd --user unit for saola-notifications. User-level throughout — this
+# systemd --user unit for ratatoskr, the Midgard notification daemon.
+# The unit is named for what the app does, not for the program, so its name
+# stays when the program gets a new one. User-level throughout — this
 # file is installed under ~/.config/systemd/user/ (or, for a distro package,
 # the user-unit search path such as /usr/lib/systemd/user/), never under
 # /etc, and nothing in this repo's install instructions ever runs sudo
@@ -6,12 +8,15 @@
 # /usr/lib/systemd/user/ with a static enablement symlink (see
 # contrib/aur/PKGBUILD) — a manual (cargo) install can copy this file to
 # ~/.config/systemd/user/, point ExecStart at your binary (e.g.
-# %h/.cargo/bin/saola-notifications), then `systemctl --user daemon-reload`
-# and `systemctl --user enable --now saola-notifications.service`.
+# %h/.cargo/bin/ratatoskr), then `systemctl --user daemon-reload`
+# and `systemctl --user enable --now midgard-notifications.service`.
+#
+# This unit was called saola-notifications.service. Nothing turns the old one
+# off for you: see "Moving from saola-notifications" in README.md.
 
 [Unit]
-Description=Saola notifications — daemon, toasts and notification centre
-Documentation=https://github.com/JorDunn/saola-notifications
+Description=Midgard notifications (ratatoskr) — daemon, toasts and notification centre
+Documentation=https://github.com/JorDunn/ratatoskr
 # PartOf (not just After=/WantedBy=): stopping or restarting
 # graphical-session.target (e.g. at logout) also stops this unit, so it
 # never outlives the session it exists to protect.
@@ -33,7 +38,11 @@ After=graphical-session.target
 ConditionEnvironment=XDG_CURRENT_DESKTOP=niri
 
 [Service]
-ExecStart=/usr/bin/saola-notifications
+# The program itself, not the midgard-notifications alias. The alias is for
+# *other* apps that start this one; this unit ships in the same package as the
+# program, so the two change together. It also makes the process and its journal
+# entries carry the name the log messages use.
+ExecStart=/usr/bin/ratatoskr
 # This daemon's failure mode should be silent absence, not a loud crash
 # (AGENTS.md's no-panic rule) — but Restart=on-failure is the belt for
 # whatever gets through anyway: an absent org.freedesktop.Notifications owner

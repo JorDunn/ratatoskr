@@ -1,7 +1,9 @@
-# AGENTS.md — saola-notifications
+# AGENTS.md — ratatoskr
 
-Notification system for Saola, a Linux desktop environment built in Rust
-(iced 0.14 + zbus) targeting the **niri** Wayland compositor. One binary,
+Notification system for Midgard (called Saola before), a Linux desktop
+environment built in Rust (iced 0.14 + zbus) targeting the **niri** Wayland
+compositor. The crate, program and package are `ratatoskr`;
+`midgard-notifications` is its alias. One binary,
 three surfaces of responsibility: the freedesktop notification **daemon**
 (`org.freedesktop.Notifications`), the **toast** popup stack, and the
 **notification centre**. Every sibling repo reserves this slot explicitly —
@@ -14,6 +16,16 @@ architecture, dependencies, or conventions updates this file in the same
 stage and says so in its handoff. A stale AGENTS.md is a bug.
 
 > Status: **v0.1 feature-complete, reviewed.**
+>
+> **2026-12-25 — the app is now `ratatoskr`**, with `midgard-notifications`
+> as an alias (JorDunn/saola-notifications#5). The systemd user unit is
+> `midgard-notifications.service` and starts `/usr/bin/ratatoskr`. Release
+> tags are `v<version>`; the old `saola-notifications-v*` tags stay, and
+> `release-plz.yml` carries a bridge between the two until v0.3.0 is out.
+> `GetServerInformation` answers `Midgard Notifications` (vendor `Midgard`, both approved by Jordan), because neither
+> the program's name nor its alias goes on D-Bus. Nothing reads an old name. The
+> layer-shell namespaces keep theirs: that rule is not decided yet. The
+> local checkout folder is still `saola-notifications`.
 >
 > **2026-12-25 — the D-Bus names moved to the Midgard names**
 > (JorDunn/saola-notifications#4, approved by Jordan):
@@ -307,7 +319,7 @@ nests each module's enum. The pattern is documented in saola-panel's
   handoffs. Never `std::env::set_var` in a test.
 - **Releases**: Conventional Commits; release-plz generates the version
   and CHANGELOG.md — never hand-edit either. Tags are
-  `saola-notifications-vX.Y.Z`. User-facing prose (README, commit
+  `vX.Y.Z` (up to 0.2.0: `saola-notifications-vX.Y.Z`). User-facing prose (README, commit
   subjects) is ASD-STE100 Simplified Technical English.
 
 ## Boundaries (binding)

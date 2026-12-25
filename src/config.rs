@@ -399,7 +399,7 @@ mod tests {
     #[test]
     fn garbage_file_falls_back_to_defaults() {
         let path = std::env::temp_dir().join(format!(
-            "saola-notifications-test-garbage-{}.toml",
+            "ratatoskr-test-garbage-{}.toml",
             std::process::id()
         ));
         std::fs::write(&path, "this is not = valid [[[ toml").unwrap();
@@ -414,7 +414,7 @@ mod tests {
     #[test]
     fn missing_file_falls_back_to_defaults() {
         let path = std::env::temp_dir().join(format!(
-            "saola-notifications-test-definitely-missing-{}.toml",
+            "ratatoskr-test-definitely-missing-{}.toml",
             std::process::id()
         ));
         std::fs::remove_file(&path).ok();
@@ -428,7 +428,7 @@ mod tests {
     #[test]
     fn reload_from_a_well_formed_edit_returns_the_new_config() {
         let path = std::env::temp_dir().join(format!(
-            "saola-notifications-test-reload-ok-{}.toml",
+            "ratatoskr-test-reload-ok-{}.toml",
             std::process::id()
         ));
         std::fs::write(&path, "history-cap = 5").unwrap();
@@ -452,7 +452,7 @@ mod tests {
     #[test]
     fn reload_from_a_malformed_edit_keeps_the_running_config() {
         let path = std::env::temp_dir().join(format!(
-            "saola-notifications-test-reload-garbage-{}.toml",
+            "ratatoskr-test-reload-garbage-{}.toml",
             std::process::id()
         ));
         std::fs::write(&path, "this is not = valid [[[ toml").unwrap();
@@ -469,7 +469,7 @@ mod tests {
     #[test]
     fn reload_from_a_deleted_file_resolves_to_defaults() {
         let path = std::env::temp_dir().join(format!(
-            "saola-notifications-test-reload-deleted-{}.toml",
+            "ratatoskr-test-reload-deleted-{}.toml",
             std::process::id()
         ));
         std::fs::remove_file(&path).ok();

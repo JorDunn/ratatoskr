@@ -1,10 +1,10 @@
 [package]
-name = "saola-notifications"
+name = "ratatoskr"
 version = "0.2.0"
 edition = "2024"
-description = "Notification daemon, toast popups and notification centre for the Saola desktop environment"
+description = "Notification daemon, toast popups and notification centre for the Midgard desktop environment"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/JorDunn/saola-notifications"
+repository = "https://github.com/JorDunn/ratatoskr"
 
 [dependencies]
 # Survey — 2026-08-17 (Stage 1). Version line and feature set follow
@@ -186,7 +186,7 @@ toml = "0.9"
 # to have made this call so far — `tracing = "0.1"`,
 # `tracing-subscriber = { version = "0.3", features = ["env-filter"] }`).
 # Writes to stderr, which systemd already journals per-unit for the packaged
-# systemd unit (`contrib/systemd/saola-notifications.service`) — no direct
+# systemd unit (`contrib/systemd/midgard-notifications.service`) — no direct
 # journal-socket dependency (`tracing-journald`) needed. No `log` crate:
 # nothing in this dependency tree needs the `log` façade.
 tracing = "0.1"
