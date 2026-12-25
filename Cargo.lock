@@ -1999,6 +1999,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "midgard-config"
+version = "2.4.0"
+source = "git+https://github.com/JorDunn/libmidgard?tag=libmidgard-v2.4.0#188b77f16019343c2256e68fa4c6958578fe12f3"
+dependencies = [
+ "inotify",
+ "midgard-theme",
+ "serde",
+ "thiserror 2.0.20",
+ "tokio",
+ "toml",
+]
+
+[[package]]
 name = "midgard-theme"
 version = "2.4.0"
 source = "git+https://github.com/JorDunn/libmidgard?tag=libmidgard-v2.4.0#188b77f16019343c2256e68fa4c6958578fe12f3"
@@ -2825,8 +2838,8 @@ dependencies = [
  "iced",
  "iced_layershell",
  "image",
- "inotify",
  "libmidgard",
+ "midgard-config",
  "serde",
  "tokio",
  "toml",

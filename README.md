@@ -65,7 +65,8 @@ extra step.
 ### Moving from saola-notifications
 
 Nothing here reads the old names or turns off the old unit. Do these steps by
-hand, once. `notifications.toml` keeps its name, place and settings.
+hand, once. The settings have moved since: see "Moving from
+notifications.toml," below.
 
 1. Turn off the old unit. This also stops the old daemon, which would
    otherwise keep `org.freedesktop.Notifications` for itself:
@@ -132,32 +133,26 @@ is Index.
 
 ## Configuring
 
-`notifications.toml`. The daemon reads this file by hand, key by key —
-never through Rust's `#[derive(Deserialize)]`. One bad setting drops to
-its own default and prints one warning; every other setting in the
-file still applies. A missing file gives every default with no warning.
-A file the parser cannot read at all gives every default with one
-warning. A bad config never stops the daemon from starting.
+The settings are the `[notifications]` table of
+`~/.config/midgard/config.toml`. All Midgard apps share that file, and each
+reads its own table.
 
-**Resolution chain** (first match wins; an environment variable set to the
-empty string counts as unset):
+**Where the file is** (the first file that exists is read; files are not
+merged):
 
-1. `$SAOLA_CONFIG_DIR`
-2. `$XDG_CONFIG_HOME/saola`
-3. `~/.config/saola`
+1. `config.toml` in the Midgard config folder: `$MIDGARD_CONFIG_DIR`, else
+   `$XDG_CONFIG_HOME/midgard`, else `~/.config/midgard`.
+2. `midgard/config.toml` in each folder of `$XDG_CONFIG_DIRS` (default
+   `/etc/xdg`).
 
-The path resolved this way, plus `notifications.toml`, names the file.
+`theme.toml` is in the same folder.
 
 ### Schema
 
-The daemon watches the config directory while it runs. Edit
-`notifications.toml`, and the change takes effect at once, with no
-restart. An edit the parser cannot read gives one warning and changes
-nothing — the daemon keeps the config it had before the edit.
-
 ```toml
-# Do not disturb by default at startup (toggle at runtime from the
-# notification centre or the control D-Bus interface).
+[notifications]
+# Do not disturb at start-up (toggle at runtime from the notification centre
+# or the control D-Bus interface). An edit applies at the next start.
 dnd-default = false
 
 # Maximum number of notifications kept in the in-memory history. Oldest
@@ -169,10 +164,37 @@ history-cap = 100
 # recording — a critical toast is never burned into a screencast.
 critical-bypasses-dnd = true
 
-# Reserved for a future release — per-app notification rules are not read
-# yet.
-# [apps]
+# [notifications.apps] is reserved for per-app rules and is ignored for now.
 ```
+
+### Changes and mistakes
+
+The daemon watches the file while it runs. Save it, and `history-cap` and
+`critical-bypasses-dnd` apply with no restart.
+
+- A bad value falls back to its own default, with one warning. The other
+  settings still apply.
+- No file, or no `[notifications]` table, gives every default with no warning.
+- A file that is not valid TOML gives one warning. At start-up the daemon uses
+  the defaults. A running daemon keeps the settings it has.
+
+A warning is logged once, not on every save. A bad config never stops the
+daemon from starting.
+
+### Moving from notifications.toml
+
+`notifications.toml` is no longer read. Do these steps once:
+
+1. Find your old file: `$SAOLA_CONFIG_DIR/notifications.toml`, else
+   `$XDG_CONFIG_HOME/saola/notifications.toml`, else
+   `~/.config/saola/notifications.toml`.
+2. Add a `[notifications]` table to `~/.config/midgard/config.toml`, and copy
+   your lines under it. The key names are the same. An `[apps]` table becomes
+   `[notifications.apps]`.
+3. Delete `notifications.toml`. While it exists, the daemon logs one line
+   about it at start-up. The daemon never changes or deletes it.
+4. If you set `$SAOLA_CONFIG_DIR`, set `$MIDGARD_CONFIG_DIR` in its place. It
+   also moves the theme files: `theme.toml` is read from that folder.
 
 ## Architecture, for contributors
 

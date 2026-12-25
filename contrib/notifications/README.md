@@ -42,7 +42,7 @@ shows that an operator asked for the removal by hand.
 
 - `NotificationCount: u` — The count of notifications in history at
   this time. History holds at most `history-cap` notifications (see
-  `notifications.toml` in README.md). This count does not go above
+  "Configuring" in README.md). This count does not go above
   `history-cap`.
 - `DndActive: b` — This value is `true` when do-not-disturb applies at
   this time, from `DndManual`, or from a saola-capture recording under
