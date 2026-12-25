@@ -65,42 +65,41 @@ use iced::widget::image;
 /// functions need, gathered in one place so nothing below ever hardcodes a
 /// `3`, a `5000`, or a `100`.
 ///
-/// Deliberately **not** `saola_theme::Theme` itself: this struct is plain
-/// data (four fields, all `Copy`), so every test in this file builds one
-/// inline (`Limits { icon_tile: 36.0, .. }`) without depending on the
-/// `saola-theme` crate at all — Stage 5 is the one place that actually
-/// reads `saola_theme::Theme::saola()` (`theme.sizes.icon_tile`,
-/// `theme.motion.toast_idle`, `theme.motion.toast_max_stack`) and
-/// `NotificationsConfig::history_cap` to build the real one at boot. See
-/// the handoff for the exact token names/types this was checked against
-/// (`saola-theme` tag `saola-theme-v0.13.0`).
+/// Deliberately **not** `midgard::Theme` itself: this struct is plain data
+/// (all `Copy`), so every test in this file builds one inline
+/// (`Limits { icon_tile: 36.0, .. }`) without a theme at all. `main.rs`'s
+/// `limits_from` builds the real one from the theme and the config, at boot
+/// and again whenever the theme changes.
+///
+/// Style guide section numbers in this file are those of
+/// <https://github.com/JorDunn/libmidgard/blob/libmidgard-v2.4.0/design/MIDGARD-STYLE-GUIDE.md>.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Limits {
-    /// `saola_theme::tokens::Sizes::icon_tile` — the notification card's
+    /// `sizes.icon_tile` — the notification card's
     /// icon tile, in logical pixels (`36.0` in the shipped theme). Bounds
     /// the *longer* side of every decoded image; see [`resolve_image`].
     pub icon_tile: f32,
-    /// `saola_theme::tokens::Motion::toast_idle`, in milliseconds — the
-    /// theme-default **rest** span an `expire_timeout` of `-1` resolves to.
-    /// This is the phase where the card sits still and fully opaque; it is
-    /// not the card's whole life (see [`Limits::toast_envelope_ms`]).
+    /// `BEHAVIOUR.toast_idle`, in milliseconds — the default **rest** span
+    /// an `expire_timeout` of `-1` resolves to. This is the phase where the
+    /// card sits still and fully opaque; it is not the card's whole life (see
+    /// [`Limits::toast_envelope_ms`]).
     pub toast_idle_ms: u32,
-    /// `saola_theme::tokens::Motion::{toast_in + toast_out}`, in
+    /// The theme's `motion.{toast_in + toast_out}` durations, in
     /// milliseconds — the entrance and exit animations that *bracket* the
     /// rest span.
     ///
     /// **Added in Stage 5**, and the reason is a correctness bug Stage 4
     /// could not see from where it stood: [`expiry_policy`] resolves the
-    /// *rest* span (style guide §5's "5 s at rest"; PLAN.md's own words for
+    /// *rest* span (style guide §6's "5 s at rest"; PLAN.md's own words for
     /// a positive `expire_timeout` are "replaces the idle span"), but a card
-    /// removed the instant its rest span ends never gets to play §5's
-    /// one-second fade-out — it would vanish rather than leave. So the card
+    /// removed the instant its rest span ends never gets to play §6's
+    /// fade-out — it would vanish rather than leave. So the card
     /// is on screen for `toast_in + rest + toast_out`, and this field is the
     /// `toast_in + toast_out` half of that sum. Zero means "no animation
     /// bracket", which is what every expiry test written before Stage 5
     /// assumes.
     pub toast_envelope_ms: u32,
-    /// `saola_theme::tokens::Motion::toast_max_stack` — at most this many
+    /// `BEHAVIOUR.toast_max_stack` — at most this many
     /// toasts on screen at once; the next push evicts the oldest.
     pub toast_max_stack: usize,
     /// `NotificationsConfig::history_cap` — oldest history entries are
@@ -181,7 +180,7 @@ impl CloseReason {
 
 /// The notification's `"default"` action, if it declared one.
 ///
-/// Style guide §6 / PLAN.md Stage 6: `"default"` is the one action key that
+/// PLAN.md Stage 6: `"default"` is the one action key that
 /// never renders as a pill — it is what a card click fires instead of the
 /// plain dismiss every other card gets. `main.rs`/`modules/toast.rs` call
 /// this on every card click to decide which of the two a given card gets;
@@ -721,7 +720,7 @@ pub fn has_expired(policy: ExpiryPolicy, elapsed: Duration) -> bool {
 /// ([`Limits::toast_envelope_ms`]). [`ExpiryPolicy::Never`] widens to
 /// itself — a card that never leaves has no envelope to add.
 ///
-/// Style guide §5's default case works out to exactly its stated total:
+/// With Classic's motion, style guide §13's total comes out exactly:
 /// `350 ms in + 5000 ms rest + 1000 ms out = 6.35 s`.
 pub fn visible_policy(policy: ExpiryPolicy, envelope: Duration) -> ExpiryPolicy {
     match policy {
@@ -736,8 +735,8 @@ pub fn visible_policy(policy: ExpiryPolicy, envelope: Duration) -> ExpiryPolicy 
 /// `saola-capture::modules::toast::Toast`'s own identically-shaped private
 /// fields (that module's doc comment has the full rationale for this exact
 /// shape over a plain "time remaining" countdown) — the toast surface's
-/// hover-pause behavior (style guide §5: "Hover pauses both [the
-/// auto-dismiss and the life rule]") needs a clock that can stop and later
+/// hover-pause behavior (style guide §6: "Hover pauses the card and the
+/// rule") needs a clock that can stop and later
 /// resume without losing the time it already spent running, and a countdown
 /// timer that's simply overwritten on pause/resume can't represent that
 /// without its own extra bookkeeping.
@@ -1000,7 +999,7 @@ impl Store {
     /// can emit `NotificationClosed(id, 1)` for each. History is untouched —
     /// expiry only ever affects the toast stack.
     ///
-    /// A **paused** toast (hovered — style guide §5) can never expire here,
+    /// A **paused** toast (hovered — style guide §6) can never expire here,
     /// with no branch of its own: [`Stopwatch::elapsed`] simply stops
     /// advancing while paused, so the comparison below stops moving too.
     pub fn expire_toasts(&mut self, now: Instant, limits: &Limits) -> Vec<u32> {
@@ -2135,8 +2134,8 @@ mod tests {
     fn a_toast_stays_on_screen_through_its_entrance_and_exit_animations() {
         let now = Instant::now();
         let mut store = Store::new();
-        // The real theme's bracket: 350 ms slide-in + 1000 ms fade-out around
-        // a 5000 ms rest span — style guide §5's 6.35 s total.
+        // Classic's bracket: 350 ms slide-in + 1000 ms fade-out around
+        // a 5000 ms rest span — style guide §13's 6.35 s total.
         let limits = Limits {
             toast_envelope_ms: 1350,
             ..limits()

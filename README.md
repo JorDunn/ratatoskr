@@ -21,8 +21,9 @@ the notification centre, and a bridge that turns saola-capture signals into
 native toasts and turns on do-not-disturb during a recording. History exists
 in memory only. A restart clears it. See the
 [releases page](https://github.com/JorDunn/ratatoskr/releases) for versions.
-The user interface follows the [Saola style
-guide](docs/SAOLA-STYLE-GUIDE.md); no one has measured the result against it.
+The user interface follows the
+[Midgard style guide](https://github.com/JorDunn/libmidgard/blob/libmidgard-v2.4.0/design/MIDGARD-STYLE-GUIDE.md);
+no one has measured the result against it.
 [PLAN.md](PLAN.md) has the staged build plan. [AGENTS.md](AGENTS.md) has agent
 conventions. [docs/REVIEW-v0.1.md](docs/REVIEW-v0.1.md) has the version 0.1
 review.
@@ -118,6 +119,16 @@ dbus-run-session -- bash -c '
 `niri msg layers` shows only that a surface exists, and where. It does
 not show what, if anything, the surface draws. See "A known
 limitation," below.
+
+## Theme
+
+Toasts and the notification centre follow the Midgard theme and light or dark
+mode. Choose them in `~/.config/midgard/theme.toml` (see the style guide,
+"Configuration"). A change applies while the daemon runs. One exception: a
+theme with another font family needs a restart, because the default font is
+set once at start-up. A theme that cannot be loaded leaves the running theme
+in place and writes one warning to the log. Without a `theme.toml`, the theme
+is Index.
 
 ## Configuring
 

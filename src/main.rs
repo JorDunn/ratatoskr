@@ -2,6 +2,9 @@
 //! daemon, toast stack and (Stage 7) notification centre — one binary, one
 //! process, one runtime.
 //!
+//! The look and the timing follow the Midgard style guide at the pinned tag:
+//! <https://github.com/JorDunn/libmidgard/blob/libmidgard-v2.4.0/design/MIDGARD-STYLE-GUIDE.md>
+//!
 //! # The process shape (teaching note)
 //!
 //! This file boots an `iced_layershell::build_pattern::daemon`: a winit-style
@@ -43,6 +46,7 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Instant;
 
 use iced::futures::channel::mpsc;
@@ -53,7 +57,9 @@ use iced_layershell::build_pattern::daemon;
 use iced_layershell::reexport::{Anchor, KeyboardInteractivity, Layer, NewLayerShellSettings};
 use iced_layershell::settings::{LayerShellSettings, Settings, StartMode};
 use iced_layershell::to_layer_message;
-use saola_theme::Theme;
+use midgard::live::AppearanceEvent;
+use midgard::theme::{BEHAVIOUR, SIZES};
+use midgard::{Chrome, Theme};
 
 fn main() -> ExitCode {
     // Answered before anything else starts, so asking for the version never
@@ -99,16 +105,23 @@ fn init_tracing() {
 }
 
 fn run_daemon() -> ExitCode {
-    // The one `Theme` built before the daemon exists, purely so `default_font`
-    // can be computed from it. `Daemon::boot` builds its own
-    // (`Theme::saola()`); this crate has no config knob that overrides the
-    // palette, so there is nothing to thread between the two beyond staying in
-    // sync by construction — the same note `saola-capture::run_daemon` carries.
-    let theme = Theme::saola();
-    let default_font = saola_theme::convert::ui_font(&theme);
+    // The theme the daemon starts with. It follows later changes itself (see
+    // `Daemon::on_theme_changed`), but the default font is fixed here for the
+    // life of the process: a theme with another font family needs a restart.
+    //
+    // Teaching note (`Arc`): the theme is shared and read-only, so cloning
+    // the `Arc` copies a pointer, not the theme.
+    let theme = midgard::live::initial();
+    if let Some(error) = boot_theme_error() {
+        tracing::warn!(
+            error = %error,
+            "ratatoskr: the selected theme cannot be used — using the Index theme"
+        );
+    }
+    let default_font = midgard::convert::ui_font(&theme);
 
     let result = daemon(
-        Daemon::boot,
+        move || Daemon::boot(theme.clone()),
         // The app-wide layer-shell namespace, not the program's name. The
         // Midgard naming rule has not settled namespaces yet, so this and the
         // two per-surface ones below keep their old form on purpose.
@@ -119,8 +132,8 @@ fn run_daemon() -> ExitCode {
     .subscription(Daemon::subscription)
     .theme(Daemon::theme)
     // Transparent app-wide background. Without it iced clears every surface
-    // to `to_iced_theme`'s own `background` (`palette.ink`) before drawing,
-    // so a rounded, fading card would be composited over an opaque ink
+    // to `to_iced_theme`'s own `background` (the theme's ground) before drawing,
+    // so a rounded, fading card would be composited over an opaque
     // rectangle the size of the whole surface instead of over the wallpaper.
     // `saola-capture` found this the hard way with `grim`; copied rather than
     // rediscovered.
@@ -162,6 +175,21 @@ fn run_daemon() -> ExitCode {
     }
 }
 
+/// Why the selected theme was refused at start-up, if it was.
+///
+/// `midgard::live::initial` falls back to Index without saying why, and the
+/// subscription does not repeat an error that was already there when it
+/// started, so without this second look a broken theme file would be silent
+/// until its next save. The settings portal is skipped: it decides light or
+/// dark, not whether a file can be read.
+fn boot_theme_error() -> Option<midgard::theme::ThemeError> {
+    let options = midgard::live::WatchOptions {
+        portal: false,
+        ..Default::default()
+    };
+    midgard::live::current(&options).error
+}
+
 // ---------------------------------------------------------------------
 // Surfaces
 // ---------------------------------------------------------------------
@@ -187,7 +215,7 @@ enum SurfaceRole {
 ///
 /// # Why a hug-height surface needs a measuring mode at all (teaching note)
 ///
-/// Style guide §6 caps the centre at `calc(100% - 98px)` — the output's
+/// Style guide §8 caps the centre at `100% - 98px` — the output's
 /// height, less `sizes.popover_top` (72) above it and
 /// `sizes.shell_edge_gap` (26) below. `iced_layershell` 0.19 gives an
 /// application no way to *ask* how tall the output is: there is no output
@@ -221,7 +249,7 @@ struct CentreSurface {
     mode: CentreMode,
 }
 
-/// What the daemon knows about §6's `100% - 98px` clamp.
+/// What the daemon knows about §8's `100% - 98px` clamp.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CentreClamp {
     /// Not measured yet — the next centre open runs in
@@ -229,7 +257,7 @@ enum CentreClamp {
     Unknown,
     /// The compositor stretched a [`CentreMode::Measure`] surface to this
     /// many logical pixels: `output_height − sizes.popover_top −
-    /// sizes.shell_edge_gap`, which is §6's clamp exactly.
+    /// sizes.shell_edge_gap`, which is §8's clamp exactly.
     Measured(u32),
     /// The measuring surface came back with a useless height (zero), so this
     /// compositor will not answer the question. The centre falls back to its
@@ -243,14 +271,10 @@ enum CentreClamp {
 /// The toast surface's layer-shell settings, sized for the stack's current
 /// declared height (`modules::toast::stack_height`).
 ///
-/// Geometry is §6's, taken from tokens: `sizes.notification_card_width`
+/// Geometry is §5's, taken from tokens: `sizes.notification_card_width`
 /// wide, `sizes.popover_top` below the screen top (the same offset
 /// saola-panel's popovers use, so a toast never collides with the panel) and
-/// `sizes.shell_edge_gap` in from the right edge — 26 px, §6's "26px from
-/// the relevant edge". That token is the theme's own name for this inset as
-/// of `saola-theme-v0.14.0`; this file used to borrow
-/// `sizes.panel_margin_islands` (the panel's islands margin, the same
-/// number under a name about none of these surfaces).
+/// `sizes.shell_edge_gap` (26 px) in from the right edge.
 ///
 /// `exclusive_zone: 0` reserves nothing but still lets the compositor keep
 /// the surface clear of anyone else's reserved strip.
@@ -282,7 +306,7 @@ fn toast_surface_settings(theme: &Theme, height: u32) -> NewLayerShellSettings {
 
 /// The centre surface's layer-shell settings for one [`CentreMode`].
 ///
-/// Geometry is §6's "Notification centre", every number a token:
+/// Geometry is §8's "Notification centre", every number a token:
 /// `sizes.notification_centre_width` (460) wide, `sizes.popover_top` (72)
 /// below the screen top, `sizes.shell_edge_gap` (26) in from the right
 /// edge — the same screen-edge inset the toast surface uses.
@@ -337,7 +361,9 @@ fn centre_surface_settings(theme: &Theme, mode: CentreMode) -> NewLayerShellSett
 /// The daemon's whole state.
 #[derive(Debug)]
 struct Daemon {
-    theme: Theme,
+    /// The live Midgard theme. Replaced only by
+    /// [`Daemon::on_theme_changed`].
+    theme: Arc<Theme>,
     /// `notifications.toml` as last loaded or reloaded.
     config: config::NotificationsConfig,
     /// Where that file is, if it resolved — held so `subscription` can watch
@@ -345,8 +371,8 @@ struct Daemon {
     /// there is nothing to watch and defaults stand for the whole run.
     config_path: Option<PathBuf>,
     /// The theme-and-config values `store.rs` needs, resolved once at boot.
-    /// `history_cap` is refreshed on a config reload; everything else is
-    /// theme-derived and fixed for the process's life.
+    /// `history_cap` is refreshed on a config reload, and the whole value is
+    /// rebuilt when the theme changes.
     limits: store::Limits,
     /// The notification model: toast stack, capped history, collapsed groups.
     store: store::Store,
@@ -370,7 +396,7 @@ struct Daemon {
     /// The centre surface, while one is mapped, and what it was spawned for.
     /// See [`Daemon::sync_centre_surface`].
     centre_surface: Option<CentreSurface>,
-    /// What the daemon knows about §6's `100% - 98px` clamp — measured once,
+    /// What the daemon knows about §8's `100% - 98px` clamp — measured once,
     /// from the compositor. See [`CentreClamp`].
     centre_clamp: CentreClamp,
     /// The session-bus connection, once [`dbus_worker_stream`] has one. Held
@@ -409,8 +435,7 @@ struct Daemon {
 
 impl Daemon {
     /// The boot closure: load config, resolve limits, map **nothing**.
-    fn boot() -> (Self, Task<Message>) {
-        let theme = Theme::saola();
+    fn boot(theme: Arc<Theme>) -> (Self, Task<Message>) {
         let config_path = config::NotificationsConfig::resolve_path();
         let config = config::NotificationsConfig::load(config_path.as_deref());
         tracing::info!(
@@ -551,7 +576,7 @@ impl Daemon {
                 let action = self.centre.update(inner, &mut self.store, surface);
                 let emit = match action {
                     modules::centre::Action::None | modules::centre::Action::Close => Task::none(),
-                    // §6 dismissals from the centre are always
+                    // §8 dismissals from the centre are always
                     // user-dismissals: reason 2.
                     modules::centre::Action::Closed(ids) => {
                         self.emit_closed(&ids, store::CloseReason::UserDismissed)
@@ -622,6 +647,16 @@ impl Daemon {
                 Task::batch([emit, self.sync_toast_surface()])
             }
 
+            Message::Appearance(AppearanceEvent::Changed(theme)) => self.on_theme_changed(theme),
+
+            Message::Appearance(AppearanceEvent::Rejected { error, .. }) => {
+                tracing::warn!(
+                    error = %error,
+                    "ratatoskr: the selected theme cannot be used — keeping the current one"
+                );
+                Task::none()
+            }
+
             Message::Config(config_watch::Message::Reloaded(config)) => {
                 tracing::info!(
                     history_cap = config.history_cap,
@@ -645,6 +680,26 @@ impl Daemon {
             // reason.
             _ => Task::none(),
         }
+    }
+
+    /// The Midgard theme or the light/dark mode changed. Text sizes and
+    /// motion come from the theme, so the store's limits and both surfaces'
+    /// declared heights have to follow. Colors need nothing: the next `view`
+    /// reads the new theme.
+    fn on_theme_changed(&mut self, theme: Arc<Theme>) -> Task<Message> {
+        // The watcher's first event usually repeats the theme the daemon
+        // already has.
+        if theme == self.theme {
+            return Task::none();
+        }
+        tracing::info!(
+            theme = %theme.id,
+            mode = ?theme.mode,
+            "ratatoskr: theme changed"
+        );
+        self.theme = theme;
+        self.limits = limits_from(&self.theme, &self.config);
+        Task::batch([self.sync_toast_surface(), self.sync_centre_surface()])
     }
 
     /// One `Notify` call, all the way from parsed request to a card on
@@ -893,10 +948,9 @@ impl Daemon {
         Subscription::batch([
             Subscription::run(dbus_worker_stream),
             modules::capture_bridge::subscription().map(Message::CaptureBridge),
-            self.toasts
-                .subscription(&self.theme, &self.store)
-                .map(Message::Toast),
+            self.toasts.subscription(&self.store).map(Message::Toast),
             self.centre.subscription().map(Message::Centre),
+            midgard::live::subscription().map(Message::Appearance),
             surface_size,
             config,
         ])
@@ -904,7 +958,7 @@ impl Daemon {
 
     /// One `Theme` for every surface — no per-surface palette.
     fn theme(&self, _id: window::Id) -> iced::Theme {
-        saola_theme::to_iced_theme(&self.theme)
+        midgard::to_iced_theme(&self.theme, Chrome::Shell)
     }
 
     /// See `run_daemon`'s `.style(..)` comment: this must be transparent.
@@ -1097,7 +1151,7 @@ impl Daemon {
                 popover_top = self.theme.sizes.popover_top,
                 screen_edge = self.theme.sizes.shell_edge_gap,
                 "ratatoskr: the compositor measured the notification centre's maximum \
-                 height (style guide §6's `100% - 98px`)"
+                 height (style guide §8's `100% - 98px`)"
             );
             CentreClamp::Measured(height)
         } else {
@@ -1262,9 +1316,9 @@ impl Daemon {
 fn limits_from(theme: &Theme, config: &config::NotificationsConfig) -> store::Limits {
     store::Limits {
         icon_tile: theme.sizes.icon_tile,
-        toast_idle_ms: theme.motion.toast_idle,
+        toast_idle_ms: BEHAVIOUR.toast_idle,
         toast_envelope_ms: modules::toast::envelope(theme).as_millis() as u32,
-        toast_max_stack: usize::from(theme.motion.toast_max_stack),
+        toast_max_stack: usize::from(BEHAVIOUR.toast_max_stack),
         history_cap: config.history_cap,
     }
 }
@@ -1325,6 +1379,8 @@ enum Message {
     /// that position; carries the surface's id and its configured height in
     /// logical pixels. See [`CentreClamp`].
     SurfaceSized(window::Id, u32),
+    /// The theme watcher reported a new theme, or refused one.
+    Appearance(AppearanceEvent),
     /// Wraps [`config_watch::Message`] — `notifications.toml` changed on disk
     /// and reparsed.
     Config(config_watch::Message),
@@ -1510,12 +1566,10 @@ fn dbus_worker_stream() -> impl Stream<Item = Message> {
                     return;
                 }
 
-                // Read once, here, rather than per event: `parse_hints` needs
-                // the icon-tile size to downsample a decoded image to, and
-                // this worker has no access to `Daemon`'s own `Theme`.
-                // `Theme::saola()` is a constant of the design system, so the
-                // two can never disagree.
-                let icon_tile = Theme::saola().sizes.icon_tile;
+                // `parse_hints` downsamples a decoded image to the icon tile.
+                // Layout sizes are the same in every theme, so this worker
+                // needs no live theme.
+                let icon_tile = SIZES.icon_tile;
 
                 while let Some(event) = events_rx.next().await {
                     let message = match event {
@@ -1588,6 +1642,10 @@ fn dbus_worker_stream() -> impl Stream<Item = Message> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use midgard::theme::{INDEX_TOML, Mode, ResolveOptions, ThemeFile};
+
     use super::*;
 
     fn strings(items: &[&str]) -> Vec<String> {
@@ -1658,7 +1716,7 @@ mod tests {
     /// machine configured with `history-cap = 0` must not turn this into a
     /// test about that.
     fn open_centre_daemon() -> Daemon {
-        let (mut daemon, _boot) = Daemon::boot();
+        let (mut daemon, _boot) = boot_test_daemon();
         daemon.limits.history_cap = 100;
         // Tall enough that nothing in these tests is clamped: the assertions
         // are about the height *changing*, not about the clamp.
@@ -1683,6 +1741,32 @@ mod tests {
             transient: false,
             resident: false,
         }
+    }
+
+    /// A daemon on the default theme. The theme is passed in so no test reads
+    /// the user's `theme.toml` or asks the settings portal.
+    fn boot_test_daemon() -> (Daemon, Task<Message>) {
+        Daemon::boot(Arc::new(Theme::default()))
+    }
+
+    /// Index with reduced motion on.
+    fn reduced_motion_theme() -> Theme {
+        let file = ThemeFile::from_toml_str(INDEX_TOML).expect("the embedded Index theme loads");
+        let options = ResolveOptions {
+            mode: Mode::Light,
+            reduce_motion: true,
+        };
+        Theme::resolve(&file, options).expect("the embedded Index theme resolves")
+    }
+
+    /// The default theme with every text role a card uses made bigger.
+    fn larger_text_theme() -> Theme {
+        let mut theme = Theme::default();
+        let roles = &mut theme.typography.roles;
+        roles.body_strong.size += 6.0;
+        roles.secondary.size += 6.0;
+        roles.meta.size += 6.0;
+        theme
     }
 
     fn centre_mode(daemon: &Daemon) -> CentreMode {
@@ -1759,7 +1843,7 @@ mod tests {
     /// for a daemon nobody opened.
     #[test]
     fn a_notification_arriving_with_the_centre_closed_maps_no_centre_surface() {
-        let (mut daemon, _boot) = Daemon::boot();
+        let (mut daemon, _boot) = boot_test_daemon();
         daemon.limits.history_cap = 100;
 
         let _ = daemon.on_notify(notify_request(1, "slack"));
@@ -1772,7 +1856,7 @@ mod tests {
     /// every open goes straight to a hug-height surface.
     #[test]
     fn the_centre_measures_once_and_then_hugs() {
-        let (mut daemon, _boot) = Daemon::boot();
+        let (mut daemon, _boot) = boot_test_daemon();
 
         daemon.centre.set_open(true);
         let _ = daemon.sync_centre_surface();
@@ -1801,7 +1885,7 @@ mod tests {
     /// centre unclamped rather than clamped to nothing.
     #[test]
     fn a_compositor_that_answers_zero_leaves_the_centre_unclamped() {
-        let (mut daemon, _boot) = Daemon::boot();
+        let (mut daemon, _boot) = boot_test_daemon();
         daemon.centre.set_open(true);
         let _ = daemon.sync_centre_surface();
         let measuring = daemon.centre_surface.expect("mapped").id;
@@ -1860,25 +1944,25 @@ mod tests {
 
     #[test]
     fn the_centre_is_460_wide_at_the_height_it_was_asked_for() {
-        let theme = Theme::saola();
+        let theme = Theme::default();
         let settings = centre_surface_settings(&theme, CentreMode::Hug(320));
 
         assert_eq!(
             settings.size,
             Some((460, 320)),
-            "§6: the notification centre is 460px (sizes.notification_centre_width)"
+            "§5: the notification centre is 460px (sizes.notification_centre_width)"
         );
     }
 
     #[test]
     fn the_centre_is_anchored_72_from_the_top_and_26_from_the_right() {
-        let theme = Theme::saola();
+        let theme = Theme::default();
         let settings = centre_surface_settings(&theme, CentreMode::Hug(320));
 
         assert_eq!(
             settings.margin,
             Some((72, 26, 0, 0)),
-            "§6: anchored 72px from the top and 26px from the right (top, right, bottom, left)"
+            "§5: anchored 72px from the top and 26px from the right (top, right, bottom, left)"
         );
         assert_eq!(settings.anchor, Anchor::Top | Anchor::Right);
         assert_eq!(settings.exclusive_zone, Some(0));
@@ -1886,7 +1970,7 @@ mod tests {
 
     #[test]
     fn the_centre_takes_the_keyboard_on_demand_and_the_pointer_always() {
-        let theme = Theme::saola();
+        let theme = Theme::default();
         let settings = centre_surface_settings(&theme, CentreMode::Hug(320));
 
         assert_eq!(
@@ -1902,7 +1986,7 @@ mod tests {
 
     #[test]
     fn the_measuring_surface_asks_the_compositor_to_stretch_it() {
-        let theme = Theme::saola();
+        let theme = Theme::default();
         let settings = centre_surface_settings(&theme, CentreMode::Measure);
 
         assert_eq!(
@@ -1918,13 +2002,13 @@ mod tests {
         assert_eq!(
             settings.margin,
             Some((72, 26, 26, 0)),
-            "72 above and 26 below is §6's own `100% - 98px`, expressed as margins"
+            "72 above and 26 below is §8's own `100% - 98px`, expressed as margins"
         );
     }
 
     #[test]
     fn the_measuring_surface_grabs_neither_the_keyboard_nor_the_pointer() {
-        let theme = Theme::saola();
+        let theme = Theme::default();
         let settings = centre_surface_settings(&theme, CentreMode::Measure);
 
         assert_eq!(
@@ -1940,7 +2024,7 @@ mod tests {
 
     #[test]
     fn the_measured_clamp_is_the_style_guides_own_98_pixels() {
-        let theme = Theme::saola();
+        let theme = Theme::default();
         let Some((top, _right, bottom, _left)) =
             centre_surface_settings(&theme, CentreMode::Measure).margin
         else {
@@ -1950,35 +2034,141 @@ mod tests {
         assert_eq!(
             top + bottom,
             98,
-            "§6: `max-height: calc(100% - 98px)` = sizes.popover_top (72) + \
+            "§8: `max-height: calc(100% - 98px)` = sizes.popover_top (72) + \
              sizes.shell_edge_gap (26)"
         );
     }
 
     #[test]
     fn the_toast_and_the_centre_share_one_screen_edge_inset() {
-        let theme = Theme::saola();
+        let theme = Theme::default();
         let toast = toast_surface_settings(&theme, 95).margin;
         let centre = centre_surface_settings(&theme, CentreMode::Hug(320)).margin;
 
         assert_eq!(
             toast, centre,
-            "§6 anchors both 72px from the top and 26px from the right — one inset, two surfaces"
+            "§5 anchors both 72px from the top and 26px from the right — one inset, two surfaces"
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // Following the live theme
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn every_built_in_theme_gives_sound_card_and_centre_heights() {
+        for theme in [
+            Theme::index(Mode::Light),
+            Theme::index(Mode::Dark),
+            Theme::classic(Mode::Light),
+            Theme::classic(Mode::Dark),
+        ] {
+            let mut daemon = open_centre_daemon();
+            let _ = daemon.on_theme_changed(Arc::new(theme.clone()));
+            let empty = modules::centre::centre_height(&theme, &[]);
+            let _ = daemon.on_notify(notify_request(1, "slack"));
+
+            let card = modules::toast::card_height(&theme, &daemon.store.history()[0]);
+            let groups = modules::centre::group_history(&daemon.store);
+            let centre = modules::centre::centre_height(&theme, &groups);
+            let floor = SIZES.popover_padding * 2.0 + SIZES.icon_tile + SIZES.life_rule;
+
+            assert!(card.is_finite() && card >= floor, "{}: {card}", theme.id);
+            assert!(empty.is_finite() && empty > 0.0, "{}: {empty}", theme.id);
+            assert!(
+                centre.is_finite() && centre > empty && centre > card,
+                "{}: {centre}",
+                theme.id
+            );
+            assert_eq!(daemon.toast_surface_height, card.round() as u32);
+            assert_eq!(centre_mode(&daemon), CentreMode::Hug(centre.round() as u32));
+        }
+    }
+
+    #[test]
+    fn reduced_motion_shows_a_toast_at_once_and_keeps_it_for_its_rest_time() {
+        let theme = reduced_motion_theme();
+        let (mut daemon, _boot) = boot_test_daemon();
+        let _ = daemon.on_theme_changed(Arc::new(theme.clone()));
+        let policy = modules::toast::rest_policy(
+            &notify_request(1, "slack").into_notification(Instant::now()),
+        );
+
+        assert_eq!(
+            modules::toast::card_alpha(&theme, policy, Duration::ZERO),
+            1.0
+        );
+        assert_eq!(modules::toast::slide_offset(&theme, Duration::ZERO), 0.0);
+        assert_eq!(daemon.limits.toast_envelope_ms, 0);
+
+        let shown = Instant::now();
+        let notification = notify_request(1, "slack").into_notification(shown);
+        daemon
+            .store
+            .notify(notification, 0, false, shown, &daemon.limits);
+        let rest = Duration::from_millis(u64::from(BEHAVIOUR.toast_idle));
+        let almost = shown + rest - Duration::from_millis(1);
+        assert!(
+            daemon
+                .store
+                .expire_toasts(almost, &daemon.limits)
+                .is_empty()
+        );
+        assert_eq!(
+            daemon.store.expire_toasts(shown + rest, &daemon.limits),
+            vec![1]
         );
     }
 
     #[test]
+    fn an_equal_theme_causes_no_work() {
+        let mut daemon = open_centre_daemon();
+        let _ = daemon.on_notify(notify_request(1, "slack"));
+        let theme = Arc::clone(&daemon.theme);
+        let toast = daemon.toast_surface;
+        let centre = daemon.centre_surface.map(|surface| surface.id);
+        // Stands in for anything a rebuild would overwrite.
+        daemon.limits.toast_envelope_ms = 1;
+
+        let _ = daemon.on_theme_changed(Arc::new(Theme::clone(&theme)));
+
+        assert!(Arc::ptr_eq(&daemon.theme, &theme));
+        assert_eq!(daemon.limits.toast_envelope_ms, 1);
+        assert_eq!(daemon.toast_surface, toast);
+        assert_eq!(daemon.centre_surface.map(|surface| surface.id), centre);
+    }
+
+    #[test]
+    fn larger_text_changes_the_declared_toast_and_centre_heights() {
+        let mut daemon = open_centre_daemon();
+        let _ = daemon.on_notify(notify_request(1, "slack"));
+        let toast_before = daemon.toast_surface_height;
+        let CentreMode::Hug(centre_before) = centre_mode(&daemon) else {
+            panic!("a measured clamp means the centre hugs");
+        };
+
+        let _ = daemon.on_theme_changed(Arc::new(larger_text_theme()));
+
+        assert!(daemon.toast_surface_height > toast_before);
+        let CentreMode::Hug(centre_after) = centre_mode(&daemon) else {
+            panic!("the centre stays in hug mode");
+        };
+        assert!(centre_after > centre_before);
+        assert_eq!(daemon.limits.history_cap, daemon.config.history_cap);
+    }
+
+    #[test]
     fn limits_carry_the_style_guides_own_numbers() {
-        let theme = Theme::saola();
+        let theme = Theme::default();
         let config = config::NotificationsConfig::default();
         let limits = limits_from(&theme, &config);
 
-        assert_eq!(limits.icon_tile, theme.sizes.icon_tile);
+        assert_eq!(limits.icon_tile, SIZES.icon_tile);
         assert_eq!(limits.toast_max_stack, 3, "§6: popups stack at most three");
         assert_eq!(
             limits.toast_idle_ms + limits.toast_envelope_ms,
-            theme.motion.toast_total,
-            "§5: a default toast's whole life is the theme's toast_total"
+            theme.motion.toast_total(),
+            "§6: a default toast's whole life is the theme's toast_total"
         );
         assert_eq!(limits.history_cap, config.history_cap);
     }
@@ -1992,7 +2182,7 @@ mod tests {
     // ------------------------------------------------------------------
 
     fn boot_daemon() -> Daemon {
-        let (mut daemon, _boot) = Daemon::boot();
+        let (mut daemon, _boot) = boot_test_daemon();
         daemon.limits.history_cap = 100;
         daemon
     }

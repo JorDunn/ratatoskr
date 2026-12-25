@@ -79,8 +79,7 @@ repository = "https://github.com/JorDunn/ratatoskr"
 # keeps a background daemon painting even without a working Vulkan driver,
 # which matters more here than for a foreground app a user would notice and
 # report). `wayland` is still not listed directly — it keeps arriving via
-# `saola-theme`'s own `canvas` feature (confirmed in the same `cargo tree`
-# run), which is incidental, not a dependency this crate should lean on;
+# `libmidgard`, which enables iced's `wayland` feature itself, and which is incidental, not a dependency this crate should lean on;
 # worth adding explicitly if that ever changes.
 iced = { version = "0.14", default-features = false, features = [
     "tokio",
@@ -122,45 +121,19 @@ image = { version = "0.25", default-features = false, features = [
 # both surface roles per Architecture — `Toasts` and `Centre`, both
 # `Layer::Overlay` — including the respawn-to-resize dance for each.
 iced_layershell = "0.19"
-# `tag` and `version` must move together (cargo errors if they disagree —
-# the footgun-guard every sibling's Cargo.toml documents). Pinned to the
-# tag PLAN.md/AGENTS.md specify, `saola-theme-v0.13.0` (verified live
-# 2026-08-17: `git tag --sort=-v:refname` in the saola-theme checkout lists
-# it, and `git show saola-theme-v0.13.0:crates/saola-theme/Cargo.toml`
-# reports `version = "0.13.0"`, matching below — newer than every other
-# sibling's current pin at `saola-theme-v0.5.0`, since this repo starts
-# after several theme releases landed). Never `branch = "main"` — see
-# AGENTS.md's Design language section.
-#
-# Addendum — 2026-09-06 (Stage 11-era gap adoption). Moved to
-# `saola-theme-v0.14.0`, verified live the same way the original pin was:
-# `git tag --sort=-v:refname` in the saola-theme checkout lists
-# `saola-theme-v0.14.0`, and `git show
-# saola-theme-v0.14.0:crates/saola-theme/Cargo.toml` reports
-# `version = "0.14.0"` (on `saola-tokens 0.8.0`), matching below. This tag
-# closes **all nine** gaps `docs/UPSTREAM-THEME-DEBT.md` recorded against
-# v0.13.0: `style::container::notification_card_urgent(t, alpha)`,
-# `alpha` on `style::notification::{life_rule, icon_tile}`,
-# `motion::{toast_alpha_over, life_fraction_over}` (rest span as a
-# parameter), `sizes.shell_edge_gap`, `motion.frame`, `motion::ease_out`,
-# `style::button::{rest_faded, emphasis_faded}` +
-# `widget::pill_button_faded`, `widget::empty_state_row`, and the three
-# `sizes.notification_centre_{padding,group_gap,row}` tokens. Every local
-# workaround this crate carried for them is deleted in the same change —
-# see the debt file's "Closed" section for the per-gap call sites. The one
-# breaking change in the tag (`Avatar::resolve` gained a `max_bytes: u64`
-# parameter) touches nothing here: this crate never calls it.
-#
-# Addendum — 2026-09-06 (later, follow-up gap adoption). Moved to
-# `saola-theme-v0.15.0`, verified live the same way: `git tag
-# --sort=-v:refname` in the saola-theme checkout lists it, and `git show
-# saola-theme-v0.15.0:crates/saola-theme/Cargo.toml` reports
-# `version = "0.15.0"` (on `saola-tokens 0.9.0`), matching below. This tag
-# carries `widget::bar_row_container` and
-# `sizes.notification_centre_card_gap`, closing the two gaps
-# `docs/UPSTREAM-THEME-DEBT.md` opened right after the v0.14.0 adoption.
-# Additive only — no breaking change to migrate.
-saola-theme = { git = "https://github.com/JorDunn/saola-theme", tag = "saola-theme-v0.15.0", version = "0.15.0" }
+# Survey — 2026-12-25. The Midgard theme library, in place of `saola-theme`
+# (the same code, renamed and reworked at 2.0; `saola-theme` gets no more
+# releases). Alternatives: stay on `saola-theme` 0.15 (no themes, no light
+# mode, no live switching), or depend on `midgard-theme` alone and write the
+# iced styles and the watcher here (a second copy of what every sibling
+# shares). `live` adds `midgard::live`, which follows `theme.toml` and the
+# system color scheme with inotify and the settings portal; its zbus and
+# inotify versions are the ones this crate already uses. `tag` and `version`
+# must move together, and so must the style guide links in AGENTS.md,
+# README.md and `src`. Never `branch = "main"`.
+libmidgard = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidgard-v2.4.0", version = "2.4.0", features = [
+    "live",
+] }
 # D-Bus. `default-features = false` drops zbus's default `async-io` runtime;
 # `tokio` makes it share the one runtime this crate ever spins up — iced's
 # `tokio` feature builds it, same teaching note as every sibling's
@@ -173,9 +146,9 @@ zbus = { version = "5", default-features = false, features = ["tokio"] }
 # `#[derive(Deserialize)]`, per AGENTS.md's config rule (one bad knob
 # degrades alone with its own precise warning). Pinned to the same `0.9`
 # line every sibling uses (`saola-capture`, `saola-files`, and
-# `saola-theme`'s own `saola-tokens` crate all depend on `toml = "0.9"`) so
+# `libmidgard`'s own `midgard-theme` crate all depend on `toml = "0.9"`) so
 # Cargo unifies to the already-resolved `toml`/`toml_datetime`/`toml_parser`/
-# `winnow` instance already in the dependency tree via `saola-theme`, rather
+# `winnow` instance already in the dependency tree via `libmidgard`, rather
 # than building a second major version of the same crate. Default features
 # (pulls `serde` for `Table`/`Value`'s own internal (de)serialization — that
 # is `toml`'s implementation detail, not this crate deriving anything).
