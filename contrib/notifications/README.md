@@ -1,7 +1,7 @@
 # contrib/notifications
 
-This file states the fixed contract for `io.saola.Notifications1`. This
-interface is frozen. Ask Jordan before you change a name or a value
+This file states the fixed contract for `io.nodetwo.Midgard.Notifications1`.
+This interface is frozen. Ask Jordan before you change a name or a value
 here. The frozen-contract part of README.md must match this file at all
 times.
 
@@ -10,9 +10,9 @@ times.
 The daemon controls this interface on the session bus, at these fixed
 values:
 
-- Bus name: `io.saola.Notifications1`
-- Object path: `/io/saola/Notifications1`
-- Interface name: `io.saola.Notifications1`
+- Bus name: `io.nodetwo.Midgard.Notifications1`
+- Object path: `/io/nodetwo/Midgard/Notifications1`
+- Interface name: `io.nodetwo.Midgard.Notifications1`
 
 ## The bus schema
 
@@ -65,11 +65,11 @@ This part is for the indicator module of saola-panel.
 
 - At startup, and each time this bus name gets a new owner, send the
   `org.freedesktop.DBus.Properties.GetAll` command to
-  `io.saola.Notifications1`. This gives all four property values at one
-  time.
+  `io.nodetwo.Midgard.Notifications1`. This gives all four property values
+  at one time.
 - Look for the `NameOwnerChanged` signal of `org.freedesktop.DBus`, for
-  the bus name `io.saola.Notifications1`. Show nothing on the indicator
-  while no process holds that name.
+  the bus name `io.nodetwo.Midgard.Notifications1`. Show nothing on the
+  indicator while no process holds that name.
 - The daemon owns the notification centre and the toast stack. The
   panel must not build a centre popover of its own.
 - A left click on the indicator sends the `ToggleCentre()` command.

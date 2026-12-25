@@ -258,9 +258,9 @@ pub enum Action {
 ///
 /// `main.rs` mirrors this into a surface (`centre_surface`) rather than the
 /// other way round, so that "is the centre open?" — which Stage 9's
-/// `io.saola.Notifications1.CentreOpen` property has to answer, and which a
-/// `ToggleCentre` call has to flip — is a plain `bool` in the model rather
-/// than a question about the compositor's current window list.
+/// `io.nodetwo.Midgard.Notifications1.CentreOpen` property has to answer, and
+/// which a `ToggleCentre` call has to flip — is a plain `bool` in the model
+/// rather than a question about the compositor's current window list.
 #[derive(Debug, Default)]
 pub struct Centre {
     open: bool,
@@ -275,17 +275,18 @@ impl Centre {
         self.open
     }
 
-    /// `io.saola.Notifications1.OpenCentre` / `CloseCentre`. Returns whether
-    /// the flag actually moved, so a caller can skip re-emitting a property
-    /// that did not change.
+    /// `io.nodetwo.Midgard.Notifications1.OpenCentre` / `CloseCentre`. Returns
+    /// whether the flag actually moved, so a caller can skip re-emitting a
+    /// property that did not change.
     pub fn set_open(&mut self, open: bool) -> bool {
         let changed = self.open != open;
         self.open = open;
         changed
     }
 
-    /// `io.saola.Notifications1.ToggleCentre` — "toggling while open closes"
-    /// (PLAN.md Stage 7) falls straight out of this. Returns the new state.
+    /// `io.nodetwo.Midgard.Notifications1.ToggleCentre` — "toggling while open
+    /// closes" (PLAN.md Stage 7) falls straight out of this. Returns the new
+    /// state.
     pub fn toggle(&mut self) -> bool {
         self.open = !self.open;
         self.open

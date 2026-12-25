@@ -65,8 +65,8 @@ pub const DEFAULT_HISTORY_CAP: usize = 100;
 pub struct NotificationsConfig {
     /// `dnd-default = false` — whether manual do-not-disturb starts on at
     /// boot. Toggled at runtime from the notification centre or
-    /// `io.saola.Notifications1`'s `SetDnd` — this is only the startup
-    /// value.
+    /// `io.nodetwo.Midgard.Notifications1`'s `SetDnd` — this is only the
+    /// startup value.
     pub dnd_default: bool,
     /// `history-cap = 100` — the in-memory history's maximum entry count.
     /// Oldest entries drop first once the cap is reached (Stage 4's job).

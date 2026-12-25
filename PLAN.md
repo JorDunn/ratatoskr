@@ -59,7 +59,7 @@ config rules, `saola-notifyctl` CLI, inline reply, media footer, sounds.
   `/home/jordan/Developer/saola-session/src/modules/inhibit.rs`):
   `org.freedesktop.Notifications` taken (mako/dunst running) → log and
   keep running (control interface + capture toasts + centre still work);
-  `io.saola.Notifications1` taken → second instance → exit 0.
+  `io.nodetwo.Midgard.Notifications1` taken → second instance → exit 0.
 - **Module pattern** (binding, documented in
   `/home/jordan/Developer/saola-panel/src/modules/mod.rs`): one file per
   module exposing a state struct + `pub enum Message` +
@@ -95,13 +95,14 @@ config rules, `saola-notifyctl` CLI, inline reply, media footer, sounds.
   CARGO_PKG_VERSION, "1.2"). `GetCapabilities` v0.1 = `body`, `actions`,
   `icon-static`, `persistence` (no `body-markup`, `sound`,
   `action-icons`).
-- Serve `io.saola.Notifications1` at `/io/saola/Notifications1`:
-  methods `ToggleCentre()`, `OpenCentre()`, `CloseCentre()`,
-  `SetDnd(b)` (manual only), `DismissAll()`, `Dismiss(u id)`;
-  properties (all emit `PropertiesChanged` — this is the saola-panel
-  indicator's contract) `NotificationCount: u`, `DndActive: b`
-  (effective), `DndManual: b`, `CentreOpen: b`. No custom signals.
-- Consume `io.saola.Capture1` signals (frozen by saola-capture):
+- Serve `io.nodetwo.Midgard.Notifications1` at
+  `/io/nodetwo/Midgard/Notifications1`: methods `ToggleCentre()`,
+  `OpenCentre()`, `CloseCentre()`, `SetDnd(b)` (manual only),
+  `DismissAll()`, `Dismiss(u id)`; properties (all emit
+  `PropertiesChanged` — this is the saola-panel indicator's contract)
+  `NotificationCount: u`, `DndActive: b` (effective), `DndManual: b`,
+  `CentreOpen: b`. No custom signals.
+- Consume `io.nodetwo.Midgard.Capture1` signals (frozen by saola-capture):
   `CaptureTaken(path, kind)`, `RecordingStarted(kind)`,
   `RecordingFinished(path)`, `Error(message)`.
 
@@ -588,13 +589,14 @@ verify:
 Read this PLAN.md's Frozen external contracts section, AGENTS.md, and
 `.claude/handoffs/handoff_stage_10.md` first. Then read
 `contrib/notifications/README.md` — it is the canonical contract file
-for `io.saola.Notifications1` and already carries `HasUrgent` under a
-"Planned (not yet served)" note.
+for `io.nodetwo.Midgard.Notifications1` and already carries `HasUrgent`
+under a "Planned (not yet served)" note.
 
 **Why this stage exists.** The saola-panel indicator (the consumer of
-`io.saola.Notifications1`) shows a terracotta accent for "something
-needs you". Under DND the toast is suppressed, so `NotificationCount`
-alone cannot tell the bar that a *critical* notification is waiting.
+`io.nodetwo.Midgard.Notifications1`) shows a terracotta accent for
+"something needs you". Under DND the toast is suppressed, so
+`NotificationCount` alone cannot tell the bar that a *critical*
+notification is waiting.
 Jordan approved adding one property on 2026-09-05; the saola-panel
 session was told it is additive and that it must not read the property
 until the release that ships it is announced. This is the first
@@ -605,7 +607,7 @@ in this file, to README.md's frozen-contract section, and move it out of
 the "Planned" note in `contrib/notifications/README.md`; ASD-STE100
 prose, `ste100 check` on both docs):**
 
-- `HasUrgent: b` on `io.saola.Notifications1`, emitting standard
+- `HasUrgent: b` on `io.nodetwo.Midgard.Notifications1`, emitting standard
   `PropertiesChanged` in `changed_properties` like the other four.
 - `true` while history holds at least one notification with
   `Urgency::Critical` that has **not been seen**.

@@ -15,6 +15,14 @@ stage and says so in its handoff. A stale AGENTS.md is a bug.
 
 > Status: **v0.1 feature-complete, reviewed.**
 >
+> **2026-12-25 — the D-Bus names moved to the Midgard names**
+> (JorDunn/saola-notifications#4, approved by Jordan):
+> `io.saola.Notifications1` is now `io.nodetwo.Midgard.Notifications1`, and
+> the consumed `io.saola.Capture1` is now `io.nodetwo.Midgard.Capture1`, with
+> object paths to match. There is no fallback to the old names. Release and
+> install this together with JorDunn/saola-capture#2 and
+> JorDunn/saola-panel#27. `org.freedesktop.Notifications` is unchanged.
+>
 > **2026-09-06 — the theme pin is `saola-theme-v0.15.0`.** That tag closes
 > all nine gaps `docs/UPSTREAM-THEME-DEBT.md` recorded against v0.13.0, and
 > every local workaround for them is deleted (see that file's "Closed"
@@ -226,16 +234,18 @@ actually happened.
   delivers the connection.
 - **Name claims**: `RequestNameFlags::DoNotQueue` alone, never
   `ReplaceExisting`. `org.freedesktop.Notifications` taken (mako/dunst
-  running) → log and keep running; `io.saola.Notifications1` taken →
+  running) → log and keep running; `io.nodetwo.Midgard.Notifications1` taken →
   second instance → exit 0.
 - **Frozen external contracts** (PLAN.md section of the same name):
   `org.freedesktop.Notifications` at `/org/freedesktop/Notifications`,
-  `io.saola.Notifications1` at `/io/saola/Notifications1` (the saola-panel
-  indicator's contract — all properties emit `PropertiesChanged`;
+  `io.nodetwo.Midgard.Notifications1` at
+  `/io/nodetwo/Midgard/Notifications1` (the saola-panel indicator's contract
+  — all properties emit `PropertiesChanged`;
   `contrib/notifications/README.md` is the canonical contract file for
-  `io.saola.Notifications1`, and README.md's own frozen-contract section
-  must agree with it), and the four consumed `io.saola.Capture1` signals.
-  Never change names or semantics without Jordan's sign-off.
+  `io.nodetwo.Midgard.Notifications1`, and README.md's own frozen-contract
+  section must agree with it), and the four consumed
+  `io.nodetwo.Midgard.Capture1` signals. Never change names or semantics
+  without Jordan's sign-off.
 - **DND policy**: `effective_dnd = manual || recording`. Critical urgency
   bypasses manual DND (config-gated) but NEVER recording auto-DND — no
   toast is ever burned into a screencast. Suppressed notifications still

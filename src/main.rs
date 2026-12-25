@@ -349,14 +349,14 @@ struct Daemon {
     /// `None` until `BusReady` arrives, and every emitter degrades to a
     /// logged warning rather than a panic in that window.
     connection: Option<zbus::Connection>,
-    /// The live snapshot behind `io.saola.Notifications1`'s four properties
-    /// (Stage 9) — the same `Arc` [`dbus::ControlService`]'s property
-    /// getters read. `None` until `BusReady` arrives (same window as
+    /// The live snapshot behind `io.nodetwo.Midgard.Notifications1`'s four
+    /// properties (Stage 9) — the same `Arc` [`dbus::ControlService`]'s
+    /// property getters read. `None` until `BusReady` arrives (same window as
     /// [`Self::connection`]); [`Self::sync_control_state`] is a no-op until
     /// both are `Some`.
     control_state: Option<dbus::SharedControlState>,
-    /// Manual do-not-disturb (`io.saola.Notifications1.SetDnd`), seeded from
-    /// `notifications.toml`'s `dnd-default`.
+    /// Manual do-not-disturb (`io.nodetwo.Midgard.Notifications1.SetDnd`),
+    /// seeded from `notifications.toml`'s `dnd-default`.
     dnd_manual: bool,
     /// Auto-DND while saola-capture is recording. `effective_dnd = manual
     /// || recording` (AGENTS.md), and critical urgency bypasses the manual
@@ -456,7 +456,7 @@ impl Daemon {
                 self.sync_toast_surface()
             }
 
-            // `io.saola.Notifications1.Dismiss(id)` — the control
+            // `io.nodetwo.Midgard.Notifications1.Dismiss(id)` — the control
             // interface's own dismiss, not a toast card's click-dismiss
             // (that's `modules::toast::Message`, which calls
             // `dismiss_toast` directly). "I am done with this
@@ -477,11 +477,11 @@ impl Daemon {
                 }
             }
 
-            // `io.saola.Notifications1.DismissAll()` — PLAN.md Stage 9's
-            // design guidance: "closes every toast and history entry, one
+            // `io.nodetwo.Midgard.Notifications1.DismissAll()` — PLAN.md Stage
+            // 9's design guidance: "closes every toast and history entry, one
             // NotificationClosed(id, 2) per notification". `store::clear_all`
-            // is the same call the centre's own clear-all row makes — this
-            // is not a toast-only dismissal (`dismiss_toast` is that).
+            // is the same call the centre's own clear-all row makes — this is
+            // not a toast-only dismissal (`dismiss_toast` is that).
             Message::DismissAll => {
                 let ids = self.store.clear_all();
                 if ids.is_empty() {
@@ -629,7 +629,7 @@ impl Daemon {
         self.push_notification(notification, replaces_id, now)
     }
 
-    /// One `io.saola.Capture1` event, fully handled: any auto-DND
+    /// One `io.nodetwo.Midgard.Capture1` event, fully handled: any auto-DND
     /// transition is applied *first* (via [`Self::set_recording`]), then a
     /// native toast is pushed if the event carries one — matching PLAN.md
     /// Stage 8's ordering guarantee ("the recording-finished toast shows
@@ -1083,12 +1083,12 @@ impl Daemon {
         self.sync_centre_surface()
     }
 
-    /// Manual do-not-disturb, from either `io.saola.Notifications1.SetDnd` or
-    /// the centre's own toggle. **Stage 9's `DndManual` and `DndActive`
-    /// properties read `self.dnd_manual` and
-    /// `store::effective_dnd(self.dnd_manual, self.recording_dnd)`**; this is
-    /// the one place `dnd_manual` is written, so it is the one place a
-    /// `PropertiesChanged` has to be emitted from.
+    /// Manual do-not-disturb, from either
+    /// `io.nodetwo.Midgard.Notifications1.SetDnd` or the centre's own toggle.
+    /// **Stage 9's `DndManual` and `DndActive` properties read
+    /// `self.dnd_manual` and `store::effective_dnd(self.dnd_manual,
+    /// self.recording_dnd)`**; this is the one place `dnd_manual` is written,
+    /// so it is the one place a `PropertiesChanged` has to be emitted from.
     fn set_dnd(&mut self, manual: bool) {
         self.dnd_manual = manual;
         tracing::info!(
@@ -1098,8 +1098,8 @@ impl Daemon {
         );
     }
 
-    /// The `io.saola.Notifications1` snapshot as `self` sees it right now —
-    /// the value [`Self::sync_control_state`] writes into
+    /// The `io.nodetwo.Midgard.Notifications1` snapshot as `self` sees it
+    /// right now — the value [`Self::sync_control_state`] writes into
     /// [`Self::control_state`]. A pure read of already-live fields; nothing
     /// here decides anything, which is what keeps
     /// [`dbus::ControlState::changed`] (the actual "did anything change"
@@ -1141,7 +1141,7 @@ impl Daemon {
                 Ok(changed) if !changed.is_empty() => {
                     tracing::debug!(
                         ?changed,
-                        "saola-notifications: io.saola.Notifications1 properties changed"
+                        "saola-notifications: io.nodetwo.Midgard.Notifications1 properties changed"
                     );
                 }
                 Ok(_) => {}
@@ -1149,7 +1149,7 @@ impl Daemon {
                     tracing::warn!(
                         error = %err,
                         "saola-notifications: could not emit PropertiesChanged for \
-                         io.saola.Notifications1"
+                         io.nodetwo.Midgard.Notifications1"
                     );
                 }
             }
@@ -1266,23 +1266,25 @@ enum Message {
     /// image decoded) by the worker. See [`NotifyRequest`].
     Notify(NotifyRequest),
     /// Wraps [`modules::capture_bridge::Message`] — the four frozen
-    /// `io.saola.Capture1` signals, plus the `NameOwnerChanged` leak guard
-    /// (Stage 8).
+    /// `io.nodetwo.Midgard.Capture1` signals, plus the `NameOwnerChanged` leak
+    /// guard (Stage 8).
     CaptureBridge(modules::capture_bridge::Message),
     /// `org.freedesktop.Notifications.CloseNotification(id)`.
     CloseNotification(u32),
-    /// `io.saola.Notifications1.ToggleCentre` — "toggling while open closes".
+    /// `io.nodetwo.Midgard.Notifications1.ToggleCentre` — "toggling while open
+    /// closes".
     ToggleCentre,
-    /// `io.saola.Notifications1.OpenCentre`. Idempotent: opening an open
-    /// centre changes nothing and never spawns a second surface.
+    /// `io.nodetwo.Midgard.Notifications1.OpenCentre`. Idempotent: opening an
+    /// open centre changes nothing and never spawns a second surface.
     OpenCentre,
-    /// `io.saola.Notifications1.CloseCentre`.
+    /// `io.nodetwo.Midgard.Notifications1.CloseCentre`.
     CloseCentre,
-    /// `io.saola.Notifications1.SetDnd(b)` — manual do-not-disturb only.
+    /// `io.nodetwo.Midgard.Notifications1.SetDnd(b)` — manual do-not-disturb
+    /// only.
     SetDnd(bool),
-    /// `io.saola.Notifications1.DismissAll()`.
+    /// `io.nodetwo.Midgard.Notifications1.DismissAll()`.
     DismissAll,
-    /// `io.saola.Notifications1.Dismiss(id)`.
+    /// `io.nodetwo.Midgard.Notifications1.Dismiss(id)`.
     Dismiss(u32),
     /// Wraps [`modules::toast::Message`] — the stack's tick, hover and click.
     Toast(modules::toast::Message),
@@ -1373,8 +1375,9 @@ fn unpack_actions(flat: &[String]) -> Vec<store::Action> {
 
 #[derive(Debug, Clone)]
 enum ShutdownReason {
-    /// `io.saola.Notifications1` was already owned — AGENTS.md's name-claim
-    /// posture: a second instance exits 0 rather than running two daemons.
+    /// `io.nodetwo.Midgard.Notifications1` was already owned — AGENTS.md's
+    /// name-claim posture: a second instance exits 0 rather than running two
+    /// daemons.
     AlreadySecondInstance,
     /// The session bus itself was unreachable, or serving failed for a reason
     /// other than "already taken". Carries the error's own message; there is
@@ -1936,7 +1939,7 @@ mod tests {
     }
 
     // ------------------------------------------------------------------
-    // Daemon::control_state_snapshot — the io.saola.Notifications1
+    // Daemon::control_state_snapshot — the io.nodetwo.Midgard.Notifications1
     // properties, computed from live daemon state (Stage 9). Emission
     // itself (whether `PropertiesChanged` actually fires) is
     // `dbus::ControlState::changed`'s job, tested in `dbus.rs`; this is
