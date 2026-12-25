@@ -39,6 +39,8 @@ mod modules;
 mod store;
 
 use std::collections::HashMap;
+use std::ffi::OsString;
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -54,8 +56,32 @@ use iced_layershell::to_layer_message;
 use saola_theme::Theme;
 
 fn main() -> ExitCode {
+    // Answered before anything else starts, so asking for the version never
+    // touches the bus or the compositor. `skip(1)` drops the program's own
+    // path.
+    if wants_version(std::env::args_os().skip(1)) {
+        return print_version();
+    }
+
     init_tracing();
     run_daemon()
+}
+
+/// Whether the command line asks for the version. The arguments are passed in
+/// rather than read here so a test can supply its own. `OsString`, not
+/// `String`, because `std::env::args` panics on an argument that is not UTF-8.
+fn wants_version(mut args: impl Iterator<Item = OsString>) -> bool {
+    args.any(|arg| arg == "--version" || arg == "-V")
+}
+
+/// Prints `ratatoskr <version>` on stdout. `writeln!` rather than `println!`,
+/// which panics when stdout is closed.
+fn print_version() -> ExitCode {
+    let line = concat!(env!("CARGO_PKG_NAME"), " ", env!("CARGO_PKG_VERSION"));
+    match writeln!(std::io::stdout(), "{line}") {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
 }
 
 /// Sets up `tracing-subscriber`'s `fmt` layer on stderr (which systemd
@@ -1566,6 +1592,22 @@ mod tests {
 
     fn strings(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    fn asks_for_version(args: &[&str]) -> bool {
+        wants_version(args.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn both_version_flags_are_recognised() {
+        assert!(asks_for_version(&["--version"]));
+        assert!(asks_for_version(&["-V"]));
+    }
+
+    #[test]
+    fn a_plain_start_does_not_ask_for_the_version() {
+        assert!(!asks_for_version(&[]));
+        assert!(!asks_for_version(&["version"]));
     }
 
     #[test]
