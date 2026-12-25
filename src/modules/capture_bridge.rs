@@ -116,7 +116,7 @@ use iced::Subscription;
 use iced::futures::channel::mpsc;
 use iced::futures::{SinkExt, Stream, StreamExt};
 use iced::widget::image;
-use saola_theme::Theme;
+use midgard::theme::SIZES;
 use zbus::{Connection, MatchRule, MessageStream};
 
 use crate::store;
@@ -296,7 +296,7 @@ pub fn screenshot_toast(path: &str, image: Option<image::Handle>) -> NativeToast
 /// `RecordingFinished(path)`. No thumbnail is attempted — a saved
 /// recording is a video file, not something the Stage 4 PNG decoder can
 /// read — matching capture's own `ToastKind::Recording` arm, which renders
-/// a plain ivory tile with no glyph.
+/// a plain tile with no glyph.
 pub fn recording_toast(path: &str) -> NativeToast {
     NativeToast {
         summary: "Recording saved".to_string(),
@@ -434,12 +434,9 @@ async fn watch_capture(sender: &mut mpsc::Sender<Message>) -> zbus::Result<()> {
         .build();
     let mut owner_changes = MessageStream::for_match_rule(owner_rule, &connection, Some(4)).await?;
 
-    // Read once, here, rather than per event — `main.rs::dbus_worker_stream`
-    // does the identical thing for the identical reason: `CaptureTaken`'s
-    // thumbnail decode needs the icon-tile size, and this worker has no
-    // access to `Daemon`'s own `Theme`. `Theme::saola()` is a constant of
-    // the design system, so the two can never disagree.
-    let icon_tile = Theme::saola().sizes.icon_tile;
+    // `CaptureTaken`'s thumbnail is downsampled to the icon tile. Layout
+    // sizes are the same in every theme, so this worker needs no live theme.
+    let icon_tile = SIZES.icon_tile;
 
     loop {
         tokio::select! {

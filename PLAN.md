@@ -79,6 +79,7 @@ config rules, `saola-notifyctl` CLI, inline reply, media footer, sounds.
   helper locally in the meantime. Verify any "done" claim from that
   session against the theme repo and its release tag before bumping the
   pin.
+- **Note, 2026-12-25:** the vendored guide is gone; the UI spec is the [Midgard style guide](https://github.com/JorDunn/libmidgard/blob/libmidgard-v2.4.0/design/MIDGARD-STYLE-GUIDE.md), with other section numbers.
 - **UI spec** is `docs/SAOLA-STYLE-GUIDE.md` §5 (toast timing — exact)
   and §6 (notification card, notification centre). The theme's motion
   tokens encode the timing; never hardcode durations.

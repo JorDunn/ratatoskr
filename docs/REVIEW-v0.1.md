@@ -1,5 +1,7 @@
 # saola-notifications v0.1 — review and release prep (Stage 10)
 
+> 2026-12-25: the style guide this review cites was replaced by the [Midgard style guide](https://github.com/JorDunn/libmidgard/blob/libmidgard-v2.4.0/design/MIDGARD-STYLE-GUIDE.md).
+
 **Date:** 2026-08-28 · **Scope:** the whole crate at `src/` (`main.rs`, `dbus.rs`,
 `store.rs`, `config.rs`, `config_watch.rs`, `modules/{mod,toast,centre,
 capture_bridge}.rs`), `Cargo.toml`/`Cargo.lock`, the packaging assumptions in

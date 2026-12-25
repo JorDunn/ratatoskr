@@ -1,4 +1,16 @@
-# Upstream saola-theme debt
+# Upstream theme debt
+
+Since 2026-12-25 the theme library is `libmidgard`; AGENTS.md has the
+theme-gap protocol. Everything from "Upstream saola-theme debt" down is the
+history of the `saola-theme` pin, whose gaps are all closed.
+
+## Open against libmidgard
+
+| Date | Gap | Local workaround |
+|---|---|---|
+| 2026-12-25 | No public helper applies `motifs.label_case` to a label without `widget::section_label`'s own padding, which does not fit a bar row. | `modules/centre.rs::header_row` picks the written or the upper-case title from `theme.motifs.label_case`. |
+
+# Upstream saola-theme debt (history)
 
 Gaps between what `ratatoskr` needs from `saola-theme` and what
 the pinned tag currently ships. AGENTS.md's theme-gap protocol forbids

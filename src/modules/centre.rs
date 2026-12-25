@@ -1,4 +1,5 @@
-//! The notification centre: style guide §6's "Notification centre" surface —
+//! The notification centre: the Midgard style guide §8's surface
+//! (<https://github.com/JorDunn/libmidgard/blob/libmidgard-v2.4.0/design/MIDGARD-STYLE-GUIDE.md>),
 //! 460 px wide, anchored 72 px from the top and 26 px from the right, its
 //! history grouped by application into collapsible groups, with a
 //! do-not-disturb toggle and a clear-all row.
@@ -20,10 +21,10 @@
 //!
 //! # Where the clamp comes from (teaching note)
 //!
-//! §6 caps the centre at `calc(100% - 98px)`, and 98 is not a number this
-//! file invents: it is `sizes.popover_top` (72, the offset from the screen
-//! top) plus `sizes.shell_edge_gap` (26, §6's "26px from the relevant
-//! edge"), the same two tokens the surface's own margins are built from. What
+//! §8 caps the centre at the screen height less its two insets, `100% - 98px`,
+//! and 98 is not a number this file invents: it is `sizes.popover_top` (72, the offset from the screen
+//! top) plus `sizes.shell_edge_gap` (26, §5's inset from the screen edge), the same two
+//! tokens the surface's own margins are built from. What
 //! this module cannot know is the `100%` — the output's height — because
 //! `iced_layershell` 0.19 exposes no output geometry to an application.
 //! `main.rs` therefore *measures* it: the first time the centre opens it
@@ -44,7 +45,8 @@
 
 use iced::widget::{Space, column, container, mouse_area, row, scrollable, toggler};
 use iced::{Element, Length, Subscription, window};
-use saola_theme::{Surface, Theme};
+use midgard::theme::schema::Case;
+use midgard::{Chrome, Theme};
 
 use crate::modules::toast;
 use crate::store::{Notification, Store, invoke_action_policy};
@@ -102,7 +104,7 @@ pub fn group_history(store: &Store) -> Vec<Group<'_>> {
 // ---------------------------------------------------------------------
 
 /// One group's block height: its header row (`sizes.notification_centre_row`
-/// — §6's "the height of one card or entry row" for this surface), plus (when
+/// — §5's "one card or entry row" for this surface), plus (when
 /// the group is expanded) every card and the
 /// `sizes.notification_centre_card_gap` that separates each card from what is
 /// above it.
@@ -126,30 +128,26 @@ pub fn group_height(theme: &Theme, group: &Group<'_>) -> f32 {
 }
 
 /// The centre's **hug** height: exactly as tall as its content wants to be,
-/// before any clamp. §6: "It hugs its content and only reaches full height
-/// when there is enough to show."
+/// before any clamp. §8: "It is as tall as its content".
 ///
 /// The three fixed pieces (`chrome` below) are the centre's own vertical
 /// padding (`sizes.notification_centre_padding`, twice), the
-/// title/do-not-disturb header row (`sizes.hit_target_bar` — §6 states that
-/// height for this row specifically, and it is what
+/// title/do-not-disturb header row (`sizes.hit_target_bar`, which is what
 /// [`header_row`] declares), and the gap under it
 /// (`sizes.notification_centre_group_gap`). An empty centre adds one
 /// `sizes.list_row` for the empty-state line — that is the height
-/// [`saola_theme::widget::empty_state_row`] itself declares, so the budget
+/// [`midgard::widget::empty_state_row`] itself declares, so the budget
 /// names the same token the widget does — and no clear-all row, because
 /// there is nothing to clear. A non-empty one adds the group blocks, the
 /// group gaps between them, and the clear-all row with its own gap above it.
 ///
 /// # The three centre tokens (teaching note)
 ///
-/// `saola-theme-v0.14.0` added `sizes.notification_centre_{padding,
-/// group_gap,row}` so that a second consumer of this shape — §6 names a
-/// panel indicator popover and a settings preview — cannot reinvent the
-/// rhythm differently. This function used to assemble it from the generic
-/// `popover_padding` / `island_gap` / `list_row`, which carry the same
-/// numbers; naming the centre's own tokens is what keeps the two surfaces
-/// tied together if those numbers ever move apart.
+/// `sizes.notification_centre_{padding,group_gap,row}` exist so that a second
+/// consumer of this shape — §8 names an indicator popover and a settings
+/// preview — cannot reinvent the rhythm differently. Naming them, not the
+/// generic sizes that carry the same numbers, keeps the surfaces tied
+/// together if those numbers ever move apart.
 ///
 /// Every term is a token. Nothing here is measured text: a layer-shell
 /// surface is sized before iced lays anything out, which is also why
@@ -237,7 +235,7 @@ pub enum Action {
     /// already `false`; `main.rs` only has to unmap the surface.
     Close,
     /// These notifications were dismissed from the centre. `main.rs` emits
-    /// `NotificationClosed(id, 2)` for each — §6 dismissals are always
+    /// `NotificationClosed(id, 2)` for each — these are always
     /// user-dismissals. Never empty.
     Closed(Vec<u32>),
     /// An action pill inside a history card was clicked. `main.rs` always
@@ -381,7 +379,7 @@ impl Centre {
         }
     }
 
-    /// §6's centre: a title-and-DND row, the grouped history in a
+    /// §8's centre: a title-and-DND row, the grouped history in a
     /// `scrollable`, and a clear-all row.
     ///
     /// # Why the horizontal insets are not all the same (teaching note)
@@ -393,7 +391,7 @@ impl Centre {
     /// nothing to clip, and the text rows above and below take a second
     /// `island_gap` of their own to sit at
     /// `sizes.notification_centre_padding` (20) from the surface edge, where
-    /// §6 puts this surface's text. The *vertical* padding is that centre
+    /// §5 puts this surface's text. The *vertical* padding is that centre
     /// token directly — the horizontal one is derived from the two widths
     /// and cannot be, which is why the two axes name different tokens.
     pub fn view<'a>(
@@ -415,9 +413,9 @@ impl Centre {
             // so it used to be wrapped in a fixed-height container by hand.
             // The row variant declares `sizes.list_row` itself, which is
             // exactly what `centre_height` budgets for it.
-            stack = stack.push(saola_theme::widget::empty_state_row(
+            stack = stack.push(midgard::widget::empty_state_row(
                 theme,
-                Surface::Ink,
+                Chrome::Shell,
                 "No notifications",
             ));
         } else {
@@ -432,7 +430,7 @@ impl Centre {
             stack = stack.push(
                 scrollable(list)
                     .height(Length::Fill)
-                    .style(saola_theme::style::scrollable::rest(theme, Surface::Ink)),
+                    .style(midgard::style::scrollable::rest(theme, Chrome::Shell)),
             );
             stack = stack.push(clear_all_row(theme));
         }
@@ -444,7 +442,7 @@ impl Centre {
                 theme.sizes.notification_centre_padding,
                 theme.sizes.island_gap,
             ])
-            .style(saola_theme::style::container::popover(theme))
+            .style(midgard::style::container::popover(theme, Chrome::Shell))
             .into()
     }
 
@@ -473,48 +471,47 @@ impl Centre {
     }
 }
 
-/// The title row: §6's section label on the left, the do-not-disturb toggle
-/// on the right, in one `sizes.hit_target_bar`-tall band.
-///
-/// §6 (as of the `saola-theme-v0.14.0` style guide) states that height for
-/// this row by name: "The header row holds the title and the do-not-disturb
-/// toggle. It is `sizes.hit_target_bar` tall." `saola-theme-v0.15.0` then
-/// added [`saola_theme::widget::bar_row_container`] — the
-/// `hit_target_bar`-tall twin of `list_row_container` — for exactly this
-/// band, so the hand-built container this row used to need (there was no
-/// helper for a band that isn't `list_row` tall) is gone; the row still owns
-/// its own horizontal `island_gap` padding, since the helper is pure
-/// vertical geometry and takes none of its own. [`centre_height`] budgets
-/// the same `hit_target_bar` token.
+/// The title row: §8's section label on the left, the do-not-disturb toggle
+/// on the right, in a [`midgard::widget::bar_row_container`], which is
+/// `sizes.hit_target_bar` tall ([`centre_height`] budgets the same token).
+/// The row owns its own horizontal `island_gap` padding, since the helper is
+/// pure vertical geometry.
 fn header_row<'a>(theme: &Theme, dnd_manual: bool) -> Element<'a, Message> {
     let toggle = row![
-        saola_theme::widget::text::body(theme, Surface::Ink, "Do not disturb"),
+        midgard::widget::text::body(theme, Chrome::Shell, "Do not disturb"),
         toggler(dnd_manual)
             .on_toggle(Message::SetDnd)
-            .style(saola_theme::style::toggles::toggler(theme, Surface::Ink)),
+            .style(midgard::style::toggles::toggler(theme, Chrome::Shell)),
     ]
     .spacing(theme.sizes.pill_gap)
     .align_y(iced::Center);
 
+    // `motifs.label_case` says whether this theme writes labels in capitals.
+    let title = match theme.motifs.label_case {
+        Case::Upper => "NOTIFICATIONS",
+        Case::None => "Notifications",
+    };
+
     let content = row![
-        saola_theme::widget::text::label(theme, Surface::Ink, "NOTIFICATIONS"),
+        midgard::widget::text::label(theme, Chrome::Shell, title),
         Space::new().width(Length::Fill),
         toggle,
     ]
     .align_y(iced::Center);
 
-    saola_theme::widget::bar_row_container(theme, content)
+    midgard::widget::bar_row_container(theme, content)
         .padding([0.0, theme.sizes.island_gap])
         .into()
 }
 
 /// One application's block: the theme's own group-header row (label, count
 /// chip, chevron) and, unless the group is collapsed, its cards, spaced by
-/// `sizes.notification_centre_card_gap` — §6's in-group rhythm, header to
+/// `sizes.notification_centre_card_gap` — §5's in-group rhythm, header to
 /// first card and card to card.
 fn group_block<'a>(theme: &Theme, group: &Group<'a>) -> Element<'a, Message> {
-    let mut block = column![saola_theme::widget::group_header(
+    let mut block = column![midgard::widget::group_header(
         theme,
+        Chrome::Shell,
         group.app_name,
         group.notifications.len(),
         group.collapsed,
@@ -557,12 +554,12 @@ fn history_card<'a>(theme: &Theme, notification: &'a Notification) -> Element<'a
 
 /// The clear-all row: one right-aligned pill, `sizes.hit_target_bar` tall.
 fn clear_all_row<'a>(theme: &Theme) -> Element<'a, Message> {
-    let button = saola_theme::widget::icon_button(
+    let button = midgard::widget::icon_button(
         theme,
-        Surface::Ink,
-        saola_theme::Icon::Trash2,
+        Chrome::Shell,
+        midgard::Icon::Trash2,
         Some("Clear all"),
-        saola_theme::widget::role(theme, Surface::Ink, saola_theme::widget::Emphasis::Quiet),
+        midgard::widget::role(theme, Chrome::Shell, midgard::widget::Emphasis::Quiet),
         Some(Message::ClearAll),
     );
 
@@ -583,7 +580,7 @@ mod tests {
     // ------------------------------------------------------------------
 
     fn theme() -> Theme {
-        Theme::saola()
+        Theme::default()
     }
 
     fn limits() -> Limits {
@@ -777,12 +774,9 @@ mod tests {
         assert_eq!(centre_height(&theme, &groups), expected);
     }
 
-    /// §6: "The header row holds the title and the do-not-disturb toggle.
-    /// It is `sizes.hit_target_bar` tall." It is the only term of an empty
-    /// centre's chrome that is neither padding nor a gap nor the
-    /// empty-state row, so subtracting those three leaves exactly that
-    /// token. Before `saola-theme-v0.14.0`'s style guide said so, this row
-    /// was a `sizes.list_row` (38) — two pixels shorter.
+    /// The header row is `sizes.hit_target_bar` tall. It is the only term of
+    /// an empty centre's chrome that is neither padding nor a gap nor the
+    /// empty-state row, so subtracting those three leaves exactly that token.
     #[test]
     fn the_header_row_is_a_hit_target_bar_not_a_list_row() {
         let theme = theme();

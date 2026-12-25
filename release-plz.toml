@@ -11,8 +11,8 @@ features_always_increment_minor = true
 # NOTE: release-plz's default version detection asks crates.io for the current
 # released version — for an unpublished crate that can never bump past the
 # first release. saola-theme's `git_only = true` fix runs `cargo package` at
-# the last tag, which fails here: the saola-theme *git* dependency can't be
-# packaged while saola-theme is unpublished. Instead, the release-pr CI job
+# the last tag, which fails here: the libmidgard *git* dependency can't be
+# packaged while libmidgard is unpublished. Instead, the release-pr CI job
 # checks out the latest tag and passes it as `--registry-manifest-path`
 # (see .github/workflows/release-plz.yml).
 semver_check = false

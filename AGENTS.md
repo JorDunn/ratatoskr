@@ -8,14 +8,31 @@ three surfaces of responsibility: the freedesktop notification **daemon**
 (`org.freedesktop.Notifications`), the **toast** popup stack, and the
 **notification centre**. Every sibling repo reserves this slot explicitly —
 saola-capture ships an interim toast renderer waiting to be handed over,
-and saola-theme already carries the notification card styles, motion
-helpers, and tokens.
+and `libmidgard` carries the notification card styles, motion helpers, and
+tokens.
 
 **Keep this file current.** Every PLAN.md stage that changes commands,
 architecture, dependencies, or conventions updates this file in the same
 stage and says so in its handoff. A stale AGENTS.md is a bug.
 
 > Status: **v0.1 feature-complete, reviewed.**
+>
+> Work is tracked as GitHub issues in JorDunn/ratatoskr, with this repo's
+> settings (board, branches, gate, what needs Jordan) in `docs/DISPATCH.md`.
+> PLAN.md is the v0.1 build plan; its binding sections still hold.
+>
+> **2026-12-25 — the theme is live `libmidgard`**
+> (JorDunn/ratatoskr#15). `saola-theme` is gone; `libmidgard-v2.4.0` with the
+> `live` feature takes its place. `Daemon` holds an `Arc<Theme>` from
+> `midgard::live::initial()` and follows `midgard::live::subscription()`, so
+> toasts and the centre restyle when `~/.config/midgard/theme.toml` or the
+> system color scheme changes. A changed theme rebuilds `store::Limits` and
+> resyncs both surfaces (text sizes change card heights); an equal one does
+> nothing; a refused one keeps the running theme and logs a warning. The
+> default font is set once at start-up, so another font family needs a
+> restart. The default theme is now Index, not the old look (which is
+> Classic). The vendored style guide is deleted; dated entries below use its
+> section numbers. No one has checked the themes on a real screen yet.
 >
 > **2026-12-25 — the app is now `ratatoskr`**, with `midgard-notifications`
 > as an alias (JorDunn/saola-notifications#5). The systemd user unit is
@@ -83,7 +100,7 @@ stage and says so in its handoff. A stale AGENTS.md is a bug.
 > (see the entry above).
 >
 > **Stage 9 done — the control interface finished.**
-> `src/modules/centre.rs` is style guide §6's centre: 460 px
+> `src/modules/centre.rs` is the style guide's notification centre: 460 px
 > (`sizes.notification_centre_width`), anchored 72 px from the top and 26 px
 > from the right, history grouped by application into collapsible groups
 > (the theme's own `widget::group_header`, count chip included), a
@@ -291,19 +308,27 @@ nests each module's enum. The pattern is documented in saola-panel's
 ## Design language and the theme-gap protocol (binding)
 
 - **Zero hardcoded colors, sizes, or durations.** Every value comes from
-  `saola-theme` — a git dependency **pinned to a release tag** (`tag` and
-  `version` move together, never `branch = "main"`).
-- The UI spec is `docs/SAOLA-STYLE-GUIDE.md` §5 (toast timing — exact) and
-  §6 (notification card, notification centre). The theme's motion tokens
-  encode the timing.
+  `libmidgard` (imported as `midgard`), a git dependency **pinned to a release
+  tag** (`tag` and `version` move together, never `branch = "main"`), with the
+  `live` feature. Style helpers take `Chrome::Shell`. Colors, type and motion
+  come from the running `Theme`; layout sizes (`SIZES`) and fixed timings
+  (`BEHAVIOUR`) are the same in every theme. No local color or shape
+  decision.
+- The UI spec is the [Midgard style guide](https://github.com/JorDunn/libmidgard/blob/libmidgard-v2.4.0/design/MIDGARD-STYLE-GUIDE.md)
+  at the pinned tag: §5 (layout sizes), §6 (behaviour and motion, including
+  notification popups) and §8 (notification card, notification centre). Move
+  every link to it with every pin bump; never vendor a copy.
+- `live` runs its watcher on its own thread with its own single-thread tokio
+  runtime. That is the one exception to the one-runtime rule above; this crate
+  still builds no runtime itself.
 - **Missing style or token?** Follow the theme-gap protocol, in order:
   1. Record the gap in `docs/UPSTREAM-THEME-DEBT.md` — the file is the
      contract.
-  2. Notify Jordan's open `saola-theme` session via SendMessage (find it
-     with ListAgents).
+  2. Tell Jordan: message an open `libmidgard` session via SendMessage (find
+     it with ListAgents), and say so in the PR.
   3. Use the closest existing helper locally in the meantime.
-  Verify any "done" claim from that session against the theme repo and its
-  release tag before bumping the pin.
+  Verify any "done" claim against the libmidgard repo and its release tag
+  before bumping the pin.
 
 ## Conventions
 
