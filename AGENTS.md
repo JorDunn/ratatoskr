@@ -17,6 +17,12 @@ stage and says so in its handoff. A stale AGENTS.md is a bug.
 
 > Status: **v0.1 feature-complete, reviewed.**
 >
+> **2026-12-25 — settings moved to the shared Midgard config file**
+> (JorDunn/ratatoskr#16, breaking). They are the `[notifications]` table of
+> `~/.config/midgard/config.toml`; `notifications.toml` is no longer read,
+> and `src/config_watch.rs` and the direct `inotify` dependency are gone.
+> Older entries below describe the old file.
+>
 > Work is tracked as GitHub issues in JorDunn/ratatoskr, with this repo's
 > settings (board, branches, gate, what needs Jordan) in `docs/DISPATCH.md`.
 > PLAN.md is the v0.1 build plan; its binding sections still hold.
@@ -335,11 +341,18 @@ nests each module's enum. The pattern is documented in saola-panel's
 - **Teaching notes**: Jordan is newer to Rust — comment the non-obvious
   (async ownership, proxy macros, stream bridging, the layershell respawn
   dance); prefer explicit code over clever abstraction.
-- **Config**: `notifications.toml`, hand-walked over `toml::Table` — never
-  `#[derive(Deserialize)]`. One bad knob degrades alone with its own
-  precise warning; a malformed or absent file yields full defaults, never
-  a crash. Resolution chain: `$SAOLA_CONFIG_DIR` → `$XDG_CONFIG_HOME/saola`
-  → `~/.config/saola`; empty env vars count as unset.
+- **Config**: the `[notifications]` table of the shared
+  `~/.config/midgard/config.toml`, read and followed through
+  `midgard-config` (pinned to the same tag as `libmidgard`). `Deserialize`
+  is written by hand over a `toml::Table`, never derived: the library treats
+  the table as one value, so a derived type would reset every setting on one
+  typo. One bad value degrades alone with its own warning; a missing file or
+  table gives defaults silently; a broken file gives defaults at start and
+  keeps the running settings later. `dnd-default` applies only at start-up.
+  `[notifications.apps]` is reserved and ignored. Folder chain:
+  `$MIDGARD_CONFIG_DIR` → `$XDG_CONFIG_HOME/midgard` → `~/.config/midgard`,
+  then `$XDG_CONFIG_DIRS`. The watcher runs on `midgard-config`'s own
+  thread; it is the library's runtime, not one this crate builds.
 - **Dependencies**: every non-trivial addition carries a dated survey
   comment in Cargo.toml (alternatives considered, why they lost — read
   capture's Cargo.toml for the voice).

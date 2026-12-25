@@ -36,7 +36,6 @@
 //! (AGENTS.md's Resilience rules).
 
 mod config;
-mod config_watch;
 mod dbus;
 mod modules;
 mod store;
@@ -44,7 +43,6 @@ mod store;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::Write;
-use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
@@ -120,8 +118,18 @@ fn run_daemon() -> ExitCode {
     }
     let default_font = midgard::convert::ui_font(&theme);
 
+    // Read here, once, and handed to the daemon: what was wrong with the file,
+    // and a `notifications.toml` that nothing reads any more.
+    let config_file = config::ConfigFile::open(None);
+    for warning in config_file.startup_report() {
+        tracing::warn!("ratatoskr: {warning}");
+    }
+    if let Some(hint) = config::leftover_file_warning() {
+        tracing::warn!("ratatoskr: {hint}");
+    }
+
     let result = daemon(
-        move || Daemon::boot(theme.clone()),
+        move || Daemon::boot(theme.clone(), config_file.clone()),
         // The app-wide layer-shell namespace, not the program's name. The
         // Midgard naming rule has not settled namespaces yet, so this and the
         // two per-surface ones below keep their old form on purpose.
@@ -364,12 +372,13 @@ struct Daemon {
     /// The live Midgard theme. Replaced only by
     /// [`Daemon::on_theme_changed`].
     theme: Arc<Theme>,
-    /// `notifications.toml` as last loaded or reloaded.
+    /// The `[notifications]` settings in force.
     config: config::NotificationsConfig,
-    /// Where that file is, if it resolved — held so `subscription` can watch
-    /// it. `None` means no config directory resolved at all, in which case
-    /// there is nothing to watch and defaults stand for the whole run.
-    config_path: Option<PathBuf>,
+    /// The warnings the last good reading of the table gave, so that only new
+    /// ones are logged.
+    config_warnings: Vec<String>,
+    /// The file the settings came from — held so `subscription` can watch it.
+    config_file: config::ConfigFile,
     /// The theme-and-config values `store.rs` needs, resolved once at boot.
     /// `history_cap` is refreshed on a config reload, and the whole value is
     /// rebuilt when the theme changes.
@@ -411,7 +420,7 @@ struct Daemon {
     /// both are `Some`.
     control_state: Option<dbus::SharedControlState>,
     /// Manual do-not-disturb (`io.nodetwo.Midgard.Notifications1.SetDnd`),
-    /// seeded from `notifications.toml`'s `dnd-default`.
+    /// seeded from the `dnd-default` setting.
     dnd_manual: bool,
     /// Auto-DND while saola-capture is recording. `effective_dnd = manual
     /// || recording` (AGENTS.md), and critical urgency bypasses the manual
@@ -434,16 +443,15 @@ struct Daemon {
 }
 
 impl Daemon {
-    /// The boot closure: load config, resolve limits, map **nothing**.
-    fn boot(theme: Arc<Theme>) -> (Self, Task<Message>) {
-        let config_path = config::NotificationsConfig::resolve_path();
-        let config = config::NotificationsConfig::load(config_path.as_deref());
+    /// The boot closure: resolve limits, map **nothing**.
+    fn boot(theme: Arc<Theme>, config_file: config::ConfigFile) -> (Self, Task<Message>) {
+        let config = config_file.settings().config;
+        let config_warnings = config_file.settings().warnings.clone();
         tracing::info!(
-            ?config_path,
             dnd_default = config.dnd_default,
             history_cap = config.history_cap,
             critical_bypasses_dnd = config.critical_bypasses_dnd,
-            "ratatoskr: resolved notifications.toml"
+            "ratatoskr: resolved the [notifications] settings"
         );
 
         let limits = limits_from(&theme, &config);
@@ -451,7 +459,8 @@ impl Daemon {
             dnd_manual: config.dnd_default,
             theme,
             config,
-            config_path,
+            config_warnings,
+            config_file,
             limits,
             store: store::Store::new(),
             toasts: modules::toast::Toasts::default(),
@@ -490,8 +499,8 @@ impl Daemon {
                 self.connection = Some(connection);
                 self.control_state = Some(control_state);
                 // Seeds the fresh snapshot with whatever this daemon's
-                // state already is at this point (e.g. `dnd-default` from
-                // `notifications.toml`) — the first `get-property` a
+                // state already is at this point (e.g. `dnd-default`)
+                // — the first `get-property` a
                 // caller makes must not see stale zeroes.
                 self.sync_control_state()
             }
@@ -657,19 +666,17 @@ impl Daemon {
                 Task::none()
             }
 
-            Message::Config(config_watch::Message::Reloaded(config)) => {
-                tracing::info!(
-                    history_cap = config.history_cap,
-                    critical_bypasses_dnd = config.critical_bypasses_dnd,
-                    "ratatoskr: notifications.toml reloaded"
+            Message::Config(midgard_config::Event::Changed(settings)) => {
+                self.on_settings_changed(settings)
+            }
+
+            // A broken edit, or a file that can no longer be followed: the
+            // running settings stay. The library does not repeat an error.
+            Message::Config(midgard_config::Event::Error(error)) => {
+                tracing::warn!(
+                    "ratatoskr: {}",
+                    config::refused_file_warning(&error, "keeping the current settings")
                 );
-                // `dnd-default` is deliberately *not* re-applied: it seeds
-                // manual DND at boot, and silently flipping the user's live
-                // DND state because they edited an unrelated key would be a
-                // surprise. `history-cap` takes effect on the next push
-                // rather than retroactively trimming what is already held.
-                self.limits.history_cap = config.history_cap;
-                self.config = config;
                 Task::none()
             }
 
@@ -680,6 +687,29 @@ impl Daemon {
             // reason.
             _ => Task::none(),
         }
+    }
+
+    /// The `[notifications]` table changed while the daemon runs.
+    ///
+    /// `dnd-default` is deliberately *not* re-applied: it seeds manual DND at
+    /// start-up, and silently flipping the user's live DND state because they
+    /// edited the file would be a surprise. `history-cap` takes effect on the
+    /// next push rather than trimming what is already held.
+    fn on_settings_changed(&mut self, settings: config::Settings) -> Task<Message> {
+        for warning in config::new_warnings(&self.config_warnings, &settings.warnings) {
+            tracing::warn!("ratatoskr: {warning}");
+        }
+        self.config_warnings = settings.warnings;
+
+        let config = settings.config;
+        tracing::info!(
+            history_cap = config.history_cap,
+            critical_bypasses_dnd = config.critical_bypasses_dnd,
+            "ratatoskr: settings reloaded"
+        );
+        self.limits.history_cap = config.history_cap;
+        self.config = config;
+        Task::none()
     }
 
     /// The Midgard theme or the light/dark mode changed. Text sizes and
@@ -912,14 +942,9 @@ impl Daemon {
     }
 
     /// Independent workers, batched: the D-Bus bridge, the toast stack's
-    /// gated animation tick, and the `notifications.toml` watcher.
+    /// gated animation tick, and the `config.toml` watcher.
     fn subscription(&self) -> Subscription<Message> {
-        let config = match &self.config_path {
-            Some(path) => config_watch::subscription(path).map(Message::Config),
-            // No config directory resolved at all — there is no file to
-            // watch, and defaults stand for the whole run.
-            None => Subscription::none(),
-        };
+        let config = self.config_file.subscription().map(Message::Config);
 
         // Only while a measuring surface is actually up. Gating it here means
         // the daemon can never learn a clamp off a `Hug` surface — whose
@@ -1189,8 +1214,8 @@ impl Daemon {
     /// logic) testable without a `Daemon` at all.
     fn control_state_snapshot(&self) -> dbus::ControlState {
         dbus::ControlState {
-            // `history()`'s length is bounded by `notifications.toml`'s
-            // `history-cap`, which is itself a small human-chosen number
+            // `history()`'s length is bounded by the `history-cap`
+            // setting, which is itself a small human-chosen number
             // (`usize`, config.rs) — `unwrap_or(u32::MAX)` is a saturating
             // fallback for a cap nobody would sanely configure, not a path
             // this crate expects to exercise.
@@ -1381,9 +1406,9 @@ enum Message {
     SurfaceSized(window::Id, u32),
     /// The theme watcher reported a new theme, or refused one.
     Appearance(AppearanceEvent),
-    /// Wraps [`config_watch::Message`] — `notifications.toml` changed on disk
-    /// and reparsed.
-    Config(config_watch::Message),
+    /// The `[notifications]` table of `config.toml` changed, or the file has a
+    /// new error.
+    Config(midgard_config::Event<config::Settings>),
 }
 
 /// One `Notify` call with everything already resolved except the moment it
@@ -1711,10 +1736,8 @@ mod tests {
     /// A `Daemon` whose centre is open with a known clamp and a surface
     /// already mapped, ready to be handed a `Notify`.
     ///
-    /// `Daemon::boot` reads the real `notifications.toml` if the user has
-    /// one, so `limits.history_cap` is pinned here rather than trusted — a
-    /// machine configured with `history-cap = 0` must not turn this into a
-    /// test about that.
+    /// `limits.history_cap` is pinned, so these tests do not depend on the
+    /// default.
     fn open_centre_daemon() -> Daemon {
         let (mut daemon, _boot) = boot_test_daemon();
         daemon.limits.history_cap = 100;
@@ -1743,10 +1766,15 @@ mod tests {
         }
     }
 
-    /// A daemon on the default theme. The theme is passed in so no test reads
-    /// the user's `theme.toml` or asks the settings portal.
+    /// A daemon on the default theme and settings. Both are passed in so no
+    /// test reads the user's `theme.toml` or `config.toml`, or asks the
+    /// settings portal.
     fn boot_test_daemon() -> (Daemon, Task<Message>) {
-        Daemon::boot(Arc::new(Theme::default()))
+        let nowhere = std::path::Path::new("/nonexistent/ratatoskr-test");
+        Daemon::boot(
+            Arc::new(Theme::default()),
+            config::ConfigFile::open(Some(nowhere)),
+        )
     }
 
     /// Index with reduced motion on.
@@ -2158,6 +2186,26 @@ mod tests {
     }
 
     #[test]
+    fn new_settings_apply_but_dnd_default_waits_for_the_next_start() {
+        let mut daemon = boot_daemon();
+        daemon.dnd_manual = false;
+        let settings = config::Settings {
+            config: config::NotificationsConfig {
+                dnd_default: true,
+                history_cap: 7,
+                critical_bypasses_dnd: false,
+            },
+            warnings: Vec::new(),
+        };
+
+        let _ = daemon.update(Message::Config(midgard_config::Event::Changed(settings)));
+
+        assert_eq!(daemon.limits.history_cap, 7);
+        assert!(!daemon.config.critical_bypasses_dnd);
+        assert!(!daemon.dnd_manual, "dnd-default is a start-up value only");
+    }
+
+    #[test]
     fn limits_carry_the_style_guides_own_numbers() {
         let theme = Theme::default();
         let config = config::NotificationsConfig::default();
@@ -2190,9 +2238,8 @@ mod tests {
     #[test]
     fn a_fresh_daemon_snapshots_all_defaults() {
         let daemon = boot_daemon();
-        // A machine with `dnd-default = true` in its own notifications.toml
-        // would fail this assertion for the wrong reason, so pin the field
-        // this test actually cares about rather than trusting the default.
+        // A system `config.toml` with `dnd-default = true` would fail this
+        // assertion for the wrong reason, so pin the field.
         let mut daemon = daemon;
         daemon.dnd_manual = false;
 

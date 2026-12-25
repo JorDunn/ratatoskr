@@ -1,89 +1,85 @@
-//! `notifications.toml` — the user-facing daemon defaults, resolved once at
-//! boot ([`NotificationsConfig::load`]) and again on every edit via
-//! `config_watch`'s live reload.
+//! The daemon's settings: the `[notifications]` table of
+//! `~/.config/midgard/config.toml`.
 //!
-//! # Why `toml`, and why by hand (teaching note)
+//! # Who does what (teaching note)
 //!
-//! [`toml::Table`] is walked explicitly here — `table.get("history-cap")`,
-//! `.as_integer()`, … — instead of deriving `serde::Deserialize` on
-//! [`NotificationsConfig`] itself. This is a project-wide rule (AGENTS.md's
-//! Config bullet), for two reasons: a reader newer to Rust can trace an
-//! explicit walk line by line instead of trusting a derive macro's hidden
-//! codegen, and a hand-written extractor can name exactly *which* knob was
-//! bad ("history-cap -3 is not a non-negative integer") in a way a one-shot
-//! "deserialize failed" error cannot. `toml`'s own default features do pull
-//! in `serde` — the crate uses it internally to give `Table`/`Value` their
-//! own `Deserialize` impls — but that is `toml` deserializing into its own
-//! generic value tree, not this module deriving anything on
-//! `NotificationsConfig`.
+//! All Midgard apps share that one file, and each owns one table in it. The
+//! `midgard-config` crate finds the file, parses it, picks our table out and
+//! tells the running daemon when the table changes. This module only says what
+//! the table *means*. The two meet in [`Settings`], the type the crate fills
+//! in through serde's `Deserialize` trait:
 //!
-//! # No wrapper table
+//! ```toml
+//! [notifications]
+//! dnd-default = false
+//! history-cap = 100
+//! critical-bypasses-dnd = true
+//! ```
 //!
-//! `notifications.toml` is this app's own file (nothing else reads it), so
-//! every knob is a bare top-level key (`history-cap = 100`, not
-//! `[notifications]\nhistory-cap = 100`) — one less level of nesting to walk
-//! and to hand-write, matching `saola-capture`'s `capture.toml`. The
-//! reserved `[apps]` table (post-v0.1 per-app rules, PLAN.md Stage 2) is the
-//! one exception: it is a real sub-table so a future stage can nest rules
-//! under an app name, but this module parses nothing out of it yet — an
-//! `[apps]` table present in the file today is silently ignored, not warned
-//! about (it isn't a mistake, it's the file matching the sample schema
-//! early).
+//! # Why the table is walked by hand
+//!
+//! `#[derive(Deserialize)]` stops at the first value that doesn't fit, and
+//! `midgard-config` treats the table as one value, so it then has nothing but
+//! the defaults to give: one typo in `history-cap` would also throw away
+//! `dnd-default`. So [`Settings`] has a hand-written `Deserialize` that accepts
+//! any table ([`toml::Table`]) and walks it key by key.
+//!
+//! # Warnings are values, not log calls
+//!
+//! The crate deserializes the table every time it looks at the file, which is
+//! more often than the settings change. A parser that logged would repeat
+//! itself, so it collects its warnings in [`Settings::warnings`] and the caller
+//! logs them: all of them at start-up ([`ConfigFile::startup_report`]), and
+//! after that only the new ones ([`new_warnings`]).
 //!
 //! # Resilience rules (binding — AGENTS.md's Config bullet)
 //!
-//! - **No file at all** → [`NotificationsConfig::default`], silently. The
-//!   expected case for anyone who hasn't written a `notifications.toml` yet.
-//! - **File present but not valid TOML** ("garbage") → one `tracing::warn!`
-//!   naming the file and the parse error, then the whole config falls back
-//!   to [`NotificationsConfig::default`] — not a partial merge. A document
-//!   that doesn't even parse gives this module nothing safe to partially
-//!   trust.
-//! - **File parses, but one knob's *value* is nonsense** (`history-cap =
-//!   "lots"`, say) → warn on that one knob (via `tracing::warn!`, per
-//!   AGENTS.md — unlike `saola-capture`/`saola-panel`'s `eprintln!`, this
-//!   crate already owns a `tracing` subscriber from Stage 1's
-//!   `init_tracing`), keep parsing the rest of the document, and default
-//!   just that knob. A typo in `history-cap` must not blank out
-//!   `dnd-default`.
+//! - No file, or no `[notifications]` in it: the defaults, silently.
+//! - A file that is not valid TOML (or `notifications` is not a table): one
+//!   warning with the file and the line. At start-up the daemon uses the
+//!   defaults; a running daemon keeps the settings it has.
+//! - One bad value: a warning, and only that setting gets its default.
+//! - A `notifications.toml` from before the shared file: never read, converted
+//!   or deleted. One line at start-up says where the settings live now
+//!   ([`leftover_file_warning`]).
 //!
-//! Every path is unit-tested below.
+//! Unknown keys are ignored silently. That includes `[notifications.apps]`,
+//! which is reserved for per-app rules.
 
-use std::fmt;
+use std::ffi::OsString;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
+use iced::Subscription;
+use iced::futures::{Stream, stream};
+use midgard_config::{Config, ConfigError, Event, Loaded};
+use serde::{Deserialize, Deserializer};
 use toml::Table;
 
 /// The default `history-cap` — the maximum number of notifications kept in
-/// the in-memory history (README's Schema section, PLAN.md's v0.1 keys).
+/// the in-memory history.
 pub const DEFAULT_HISTORY_CAP: usize = 100;
 
-/// The whole of `notifications.toml`, resolved to typed values. v0.1's three
-/// keys only — the `[apps]` table is reserved but unparsed (see the module
-/// doc comment).
+/// The table in `config.toml` that belongs to this daemon.
+const TABLE: &str = "notifications";
+
+/// The settings, resolved to typed values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NotificationsConfig {
-    /// `dnd-default = false` — whether manual do-not-disturb starts on at
-    /// boot. Toggled at runtime from the notification centre or
-    /// `io.nodetwo.Midgard.Notifications1`'s `SetDnd` — this is only the
-    /// startup value.
+    /// `dnd-default` — whether manual do-not-disturb is on at start-up. Only
+    /// the start-up value: it is toggled at runtime from the notification
+    /// centre or `SetDnd`, and an edit of the file does not change it.
     pub dnd_default: bool,
-    /// `history-cap = 100` — the in-memory history's maximum entry count.
-    /// Oldest entries drop first once the cap is reached (Stage 4's job).
+    /// `history-cap` — the in-memory history's maximum entry count. Oldest
+    /// entries drop first.
     pub history_cap: usize,
-    /// `critical-bypasses-dnd = true` — whether a critical-urgency
-    /// notification shows as a toast even while manual DND is on. Never
-    /// applies to auto-DND while `saola-capture` records (AGENTS.md's DND
-    /// policy bullet — that bypass is not configurable).
+    /// `critical-bypasses-dnd` — whether a critical notification shows as a
+    /// toast while manual do-not-disturb is on. Never applies to auto-DND
+    /// while `saola-capture` records (that rule is not configurable).
     pub critical_bypasses_dnd: bool,
 }
 
 impl Default for NotificationsConfig {
-    /// Manual DND off, a 100-entry history, critical urgency bypasses
-    /// manual DND — the values PLAN.md's Stage 2 task and the README's
-    /// Schema section both name. This is also what an absent
-    /// `notifications.toml` produces, and what a garbage one falls back to
-    /// in full.
     fn default() -> Self {
         NotificationsConfig {
             dnd_default: false,
@@ -93,431 +89,496 @@ impl Default for NotificationsConfig {
     }
 }
 
-/// A TOML document that failed to parse at all — the one `Err`
-/// [`NotificationsConfig::parse`] produces. Every other problem (an absent
-/// knob, a bad knob value) resolves to a default and is reported via
-/// `tracing::warn!` instead — see the module doc comment's resilience
-/// rules.
-#[derive(Debug)]
-pub struct ConfigError(toml::de::Error);
+/// What one reading of the table gave: the settings, and what was wrong.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Settings {
+    pub config: NotificationsConfig,
+    /// One line for each value that fell back to its default. They take part
+    /// in `==`, so an edit whose only effect is a new typo still reaches the
+    /// daemon and gets reported.
+    pub warnings: Vec<String>,
+}
 
-impl fmt::Display for ConfigError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
+impl<'de> Deserialize<'de> for Settings {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // A `Table` takes any keys and any values, so this fails only when
+        // `notifications` is not a table at all.
+        Table::deserialize(deserializer).map(|table| Settings::from_table(&table))
     }
 }
 
-impl std::error::Error for ConfigError {}
-
-impl NotificationsConfig {
-    /// Where `notifications.toml` lives: the resolved config **directory**
-    /// joined with the fixed file name. Resolution order, most-specific
-    /// first (AGENTS.md's Config bullet — this daemon has no CLI flags, so
-    /// unlike `saola-capture`'s `--config-dir`, there is no per-run
-    /// override rung here):
-    ///
-    /// 1. **`$SAOLA_CONFIG_DIR`** — the Saola desktop's own env var.
-    /// 2. **`$XDG_CONFIG_HOME/saola`** — the XDG base-directory spec.
-    /// 3. **`~/.config/saola`** — the spec's own fallback for an unset
-    ///    `$XDG_CONFIG_HOME`.
-    ///
-    /// `None` only when nothing in the chain resolves (no Saola or XDG var,
-    /// and no `$HOME`) — treated the same as "no file": defaults.
-    pub fn resolve_path() -> Option<PathBuf> {
-        config_dir_from(
-            std::env::var_os("SAOLA_CONFIG_DIR"),
-            std::env::var_os("XDG_CONFIG_HOME"),
-            std::env::var_os("HOME"),
-        )
-        .map(|dir| dir.join("notifications.toml"))
-    }
-
-    /// Load the config at boot from the path [`Self::resolve_path`] gave the
-    /// caller (`None` loads pure defaults — a container/CI environment with
-    /// no `$HOME` is "no config is possible here", not "broken config").
-    /// Never fails: every error path warns and returns a value, never
-    /// propagating a `Result` up to `main`.
-    pub fn load(path: Option<&Path>) -> Self {
-        let Some(path) = path else {
-            return Self::default();
+impl Settings {
+    fn from_table(table: &Table) -> Self {
+        let defaults = NotificationsConfig::default();
+        let mut warnings = Vec::new();
+        let config = NotificationsConfig {
+            dnd_default: read_bool(table, "dnd-default", defaults.dnd_default, &mut warnings),
+            history_cap: read_history_cap(table, &mut warnings),
+            critical_bypasses_dnd: read_bool(
+                table,
+                "critical-bypasses-dnd",
+                defaults.critical_bypasses_dnd,
+                &mut warnings,
+            ),
         };
-        Self::load_from(path)
+        Settings { config, warnings }
     }
+}
 
-    fn load_from(path: &Path) -> Self {
-        let contents = match std::fs::read_to_string(path) {
-            Ok(contents) => contents,
-            // Covers both "the file doesn't exist" (the common case) and
-            // any other I/O error (permissions, …) — both degrade to
-            // defaults silently, same as the panel's and capture's loaders.
-            Err(_) => return Self::default(),
-        };
-        match Self::parse(&contents) {
-            Ok(config) => config,
-            Err(err) => {
-                tracing::warn!(
-                    "{} is not valid TOML ({err}) — using defaults",
-                    path.display()
-                );
-                Self::default()
-            }
-        }
-    }
+/// `table.get(name)` as a `bool`, or `default` with a warning.
+fn read_bool(table: &Table, name: &str, default: bool, warnings: &mut Vec<String>) -> bool {
+    let Some(value) = table.get(name) else {
+        return default;
+    };
+    value.as_bool().unwrap_or_else(|| {
+        warnings.push(format!(
+            "{name} {value} is not a boolean — using the default ({default})"
+        ));
+        default
+    })
+}
 
-    /// Re-read the config for a **live reload** (`config_watch` calls this
-    /// after inotify reports the file changed). `None` means "keep whatever
-    /// config the daemon is already running" — a malformed edit must not
-    /// blank the running config back to defaults mid-save.
-    pub fn reload_from(path: &Path) -> Option<Self> {
-        let contents = match std::fs::read_to_string(path) {
-            // A file that vanished between the inotify event and this read
-            // (a delete, or a save that hasn't landed the new inode yet) is
-            // "no config" — defaults, same as `load_from`'s missing-file
-            // case, not "keep the stale config".
-            Err(_) => return Some(Self::default()),
-            Ok(contents) => contents,
-        };
-        match Self::parse(&contents) {
-            Ok(config) => Some(config),
-            Err(err) => {
-                tracing::warn!(
-                    "{} is not valid TOML ({err}) — keeping the current config",
-                    path.display()
-                );
-                None
-            }
-        }
-    }
-
-    /// Parse a `notifications.toml` document's contents into a
-    /// [`NotificationsConfig`].
-    ///
-    /// Returns `Err` **only** if `contents` isn't valid TOML at all — every
-    /// other problem (an absent knob, a bad knob value) resolves to a
-    /// default and is reported via `tracing::warn!`. This is the function
-    /// the unit tests below exercise directly.
-    pub fn parse(contents: &str) -> Result<Self, ConfigError> {
-        let body: Table = contents.parse().map_err(ConfigError)?;
-
-        let dnd_default = read_bool(&body, "dnd-default").unwrap_or(false);
-        let history_cap = read_history_cap(&body).unwrap_or(DEFAULT_HISTORY_CAP);
-        let critical_bypasses_dnd = read_bool(&body, "critical-bypasses-dnd").unwrap_or(true);
-
-        Ok(NotificationsConfig {
-            dnd_default,
-            history_cap,
-            critical_bypasses_dnd,
+/// `history-cap` as a non-negative integer, or the default with a warning.
+fn read_history_cap(table: &Table, warnings: &mut Vec<String>) -> usize {
+    let Some(value) = table.get("history-cap") else {
+        return DEFAULT_HISTORY_CAP;
+    };
+    value
+        .as_integer()
+        // `try_from` refuses a negative number.
+        .and_then(|cap| usize::try_from(cap).ok())
+        .unwrap_or_else(|| {
+            warnings.push(format!(
+                "history-cap {value} is not a non-negative integer — \
+                 using the default ({DEFAULT_HISTORY_CAP})"
+            ));
+            DEFAULT_HISTORY_CAP
         })
+}
+
+/// The shared `config.toml` and what it said at start-up.
+///
+/// One value for both the first read and the watching, so the two cannot
+/// disagree about which file it is.
+#[derive(Debug, Clone)]
+pub struct ConfigFile {
+    file: Config,
+    /// Kept unchanged for the life of the process: the watcher compares the
+    /// file against it to find an edit made between the first read and the
+    /// moment the watching began.
+    loaded: Loaded<Settings>,
+}
+
+impl ConfigFile {
+    /// Read the settings from the Midgard config folder (`$MIDGARD_CONFIG_DIR`,
+    /// then `$XDG_CONFIG_HOME/midgard`, then `~/.config/midgard`), or from
+    /// `dir` in its place (for tests). Without a file there, the system's
+    /// `/etc/xdg/midgard/config.toml` is tried.
+    ///
+    /// Never fails: see [`Self::startup_report`] for what went wrong.
+    pub fn open(dir: Option<&Path>) -> Self {
+        let file = match dir {
+            Some(dir) => Config::in_dir(dir),
+            None => Config::new(),
+        };
+        let loaded = file.load(TABLE);
+        Self { file, loaded }
+    }
+
+    /// The settings found at start-up; the defaults when there was no file or
+    /// a broken one.
+    pub fn settings(&self) -> &Settings {
+        &self.loaded.settings
+    }
+
+    /// One line for everything that was wrong at start-up.
+    pub fn startup_report(&self) -> Vec<String> {
+        let error = self.loaded.error.as_ref();
+        error
+            .map(|error| refused_file_warning(error, "using the default settings"))
+            .into_iter()
+            .chain(new_warnings(&[], &self.loaded.settings.warnings))
+            .collect()
+    }
+
+    /// Follow the `[notifications]` table while the daemon runs.
+    ///
+    /// The kernel *pushes* file changes (inotify), so an untouched file costs
+    /// nothing: this is a signal, not a poll. `midgard-config` waits on a
+    /// thread of its own and only speaks up when our settings changed or the
+    /// file has a new error.
+    ///
+    /// Teaching note (identity): iced calls `subscription()` after every
+    /// message and compares the results with the ones already running.
+    /// `run_with` tells them apart by the function and the *hash* of the
+    /// value, so the [`Hash`] below — which file, nothing else — keeps one
+    /// watcher alive for the whole life of the process.
+    pub fn subscription(&self) -> Subscription<Event<Settings>> {
+        Subscription::run_with(self.clone(), events)
     }
 }
 
-/// The testable core of [`NotificationsConfig::resolve_path`]'s directory
-/// chain: takes every environment variable as a plain argument instead of
-/// reading the environment itself, so precedence can be unit-tested without
-/// mutating (and thereby racing every other test in this binary against)
-/// the process's real environment — never `std::env::set_var` in a test,
-/// per AGENTS.md's Testing bullet. Identical logic to `saola-capture`'s and
-/// `saola-panel`'s own `config_dir_from`: an env var set to the **empty
-/// string** is treated as unset and falls through to the next rung (the
-/// XDG spec's own rule for `$XDG_CONFIG_HOME`, applied uniformly to
-/// `$SAOLA_CONFIG_DIR` too).
-fn config_dir_from(
-    saola: Option<std::ffi::OsString>,
-    xdg: Option<std::ffi::OsString>,
-    home: Option<std::ffi::OsString>,
+impl Hash for ConfigFile {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.file.hash(state);
+    }
+}
+
+/// The watcher as a `Stream`, the shape iced wants.
+///
+/// Teaching note (ownership): `unfold` passes its state from one step to the
+/// next. Each step *moves* the watcher into the async block, waits, and hands
+/// it back beside the event, so nothing is shared and nothing needs a lock.
+/// Dropping the stream drops the watcher, which ends its thread.
+fn events(source: &ConfigFile) -> impl Stream<Item = Event<Settings>> + use<> {
+    // `use<>`: the stream borrows nothing from `source`, which
+    // `Subscription::run_with` requires.
+    let watcher = source.file.watch(TABLE, &source.loaded);
+    stream::unfold(watcher, |mut watcher| async move {
+        let event = watcher.next().await?;
+        Some((event, watcher))
+    })
+}
+
+/// The log line for a `config.toml` that could not be used or followed: what
+/// is wrong (the error names the file and the line), then what the daemon does.
+pub fn refused_file_warning(error: &ConfigError, outcome: &str) -> String {
+    format!("{error} — {outcome}")
+}
+
+/// The log lines for the warnings in `now` that `before` did not have. A typo
+/// is reported once, not again on every later save.
+pub fn new_warnings(before: &[String], now: &[String]) -> Vec<String> {
+    now.iter()
+        .filter(|warning| !before.contains(warning))
+        .map(|warning| format!("config.toml: [{TABLE}] {warning}"))
+        .collect()
+}
+
+/// The start-up hint for a `notifications.toml`, or `None` when there is none.
+/// `main` calls this once.
+pub fn leftover_file_warning() -> Option<String> {
+    let old_dir = old_config_dir(
+        std::env::var_os("SAOLA_CONFIG_DIR"),
+        std::env::var_os("XDG_CONFIG_HOME"),
+        std::env::var_os("HOME"),
+    )?;
+    let new_dir = midgard::theme::paths::config_dir()?;
+    leftover_warning_in(&old_dir, &new_dir)
+}
+
+/// The testable core of [`leftover_file_warning`].
+fn leftover_warning_in(old_dir: &Path, new_dir: &Path) -> Option<String> {
+    let old = old_dir.join("notifications.toml");
+    old.is_file().then(|| {
+        format!(
+            "{} is no longer read — move its settings to the [{TABLE}] table of {} \
+             ([apps] becomes [{TABLE}.apps]), then delete it to stop seeing this hint",
+            old.display(),
+            new_dir.join("config.toml").display()
+        )
+    })
+}
+
+/// Where the versions before the shared file looked for `notifications.toml`:
+/// `$SAOLA_CONFIG_DIR`, `$XDG_CONFIG_HOME/saola`, then `~/.config/saola`, with
+/// an empty variable counted as unset. Nothing is read from there any more.
+///
+/// The variables are arguments so a test can give its own.
+fn old_config_dir(
+    saola: Option<OsString>,
+    xdg: Option<OsString>,
+    home: Option<OsString>,
 ) -> Option<PathBuf> {
-    if let Some(saola) = saola
-        && !saola.is_empty()
-    {
-        return Some(PathBuf::from(saola));
-    }
-    if let Some(xdg) = xdg
-        && !xdg.is_empty()
-    {
-        return Some(PathBuf::from(xdg).join("saola"));
-    }
-    home.filter(|home| !home.is_empty())
-        .map(|home| PathBuf::from(home).join(".config/saola"))
-}
-
-/// `table.get(name)` as a `bool`. A present-but-non-boolean value
-/// (`dnd-default = "yes"`, say) warns and falls back to that knob's
-/// default, same per-knob rule every other bad value gets.
-fn read_bool(table: &Table, name: &str) -> Option<bool> {
-    let value = table.get(name)?;
-    match value.as_bool() {
-        Some(b) => Some(b),
-        None => {
-            tracing::warn!("notifications.toml: {name} {value} is not a boolean — using default");
-            None
-        }
-    }
-}
-
-/// `history-cap = <count>` as a non-negative integer. Only TOML integers
-/// qualify, and only non-negative ones — a negative history size means
-/// nothing. Both warn and default, the same per-knob rule every other bad
-/// value gets.
-fn read_history_cap(table: &Table) -> Option<usize> {
-    let value = table.get("history-cap")?;
-    match value.as_integer() {
-        Some(cap) if cap >= 0 => Some(cap as usize),
-        _ => {
-            tracing::warn!(
-                "notifications.toml: history-cap {value} is not a non-negative integer — \
-                 using default ({DEFAULT_HISTORY_CAP})"
-            );
-            None
-        }
-    }
+    let set = |var: Option<OsString>| var.filter(|value| !value.is_empty()).map(PathBuf::from);
+    set(saola)
+        .or_else(|| set(xdg).map(|dir| dir.join("saola")))
+        .or_else(|| set(home).map(|dir| dir.join(".config/saola")))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::Duration;
+
+    use iced::futures::StreamExt;
+
     use super::*;
 
-    // -- parse: defaults, full, partial ---------------------------------
+    /// A folder of its own for one test, removed when the test ends. The
+    /// tests hand it to the code under test, so none of them reads the user's
+    /// files or changes an environment variable.
+    struct Folder(PathBuf);
 
-    /// An empty document (also what `load_from` sees when the real file is
-    /// missing and falls back before ever calling `parse`) yields exactly
-    /// the hardcoded defaults.
-    #[test]
-    fn default_config_parses() {
-        let config = NotificationsConfig::parse("").expect("an empty document is valid TOML");
-        assert_eq!(config, NotificationsConfig::default());
+    impl Folder {
+        fn new() -> Folder {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "ratatoskr-config-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Folder(path)
+        }
+
+        fn write(&self, name: &str, contents: &str) {
+            fs::write(self.0.join(name), contents).unwrap();
+        }
+
+        /// What the daemon gets at start-up from a `config.toml` holding
+        /// `contents`.
+        fn load(&self, contents: &str) -> ConfigFile {
+            self.write("config.toml", contents);
+            ConfigFile::open(Some(&self.0))
+        }
     }
 
-    /// Every v0.1 knob PLAN.md lists, set to non-default values, all land
-    /// correctly. Bare top-level keys, no `[notifications]` wrapper table.
-    #[test]
-    fn full_config_parses() {
-        let toml = r#"
-            dnd-default = true
-            history-cap = 250
-            critical-bypasses-dnd = false
-        "#;
-        let config = NotificationsConfig::parse(toml).expect("well-formed TOML");
-
-        assert!(config.dnd_default);
-        assert_eq!(config.history_cap, 250);
-        assert!(!config.critical_bypasses_dnd);
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
     }
 
-    /// A config that only overrides one knob leaves the rest at their
-    /// defaults — knob-by-knob fallback, not "any knob present disables all
-    /// defaults".
-    #[test]
-    fn partial_config_parses() {
-        let toml = "history-cap = 50";
-        let config = NotificationsConfig::parse(toml).expect("well-formed TOML");
-
-        assert_eq!(config.history_cap, 50);
-        assert!(!config.dnd_default);
-        assert!(config.critical_bypasses_dnd);
+    fn assert_defaults_without_a_warning(file: &ConfigFile) {
+        assert_eq!(file.settings().config, NotificationsConfig::default());
+        assert_eq!(file.startup_report(), Vec::<String>::new());
     }
 
-    /// The reserved `[apps]` table parses (it's valid TOML) but contributes
-    /// nothing yet — the post-v0.1 schema placeholder PLAN.md's Stage 2 task
-    /// calls for.
     #[test]
-    fn reserved_apps_table_is_ignored_not_rejected() {
-        let toml = r#"
-            dnd-default = true
-
-            [apps]
-            # future per-app rules live here
-        "#;
-        let config = NotificationsConfig::parse(toml).expect("well-formed TOML");
-        assert!(config.dnd_default);
-        assert_eq!(config.history_cap, DEFAULT_HISTORY_CAP);
+    fn the_defaults_are_the_documented_ones() {
+        assert_eq!(
+            NotificationsConfig::default(),
+            NotificationsConfig {
+                dnd_default: false,
+                history_cap: 100,
+                critical_bypasses_dnd: true,
+            }
+        );
     }
 
-    // -- one-bad-knob degradation ----------------------------------------
-
     #[test]
-    fn nonsense_dnd_default_falls_back_to_default_and_keeps_the_rest() {
-        let toml = r#"
-            dnd-default = "sure"
-            history-cap = 42
-        "#;
-        let config = NotificationsConfig::parse(toml).expect("well-formed TOML");
-        assert!(
-            !config.dnd_default,
-            "a non-boolean dnd-default keeps the default"
+    fn every_key_is_read_from_the_notifications_table() {
+        let folder = Folder::new();
+        let file = folder.load(
+            "[notifications]\n\
+             dnd-default = true\n\
+             history-cap = 250\n\
+             critical-bypasses-dnd = false\n",
         );
         assert_eq!(
-            config.history_cap, 42,
-            "a bad dnd-default must not blank history-cap"
+            file.settings().config,
+            NotificationsConfig {
+                dnd_default: true,
+                history_cap: 250,
+                critical_bypasses_dnd: false,
+            }
+        );
+        assert_eq!(file.startup_report(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_history_cap_of_zero_is_accepted() {
+        let folder = Folder::new();
+        let file = folder.load("[notifications]\nhistory-cap = 0\n");
+        assert_eq!(file.settings().config.history_cap, 0);
+        assert_eq!(file.startup_report(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_reserved_apps_table_is_ignored() {
+        let folder = Folder::new();
+        let file = folder
+            .load("[notifications]\nhistory-cap = 7\n\n[notifications.apps.slack]\nanything = 1\n");
+        assert_eq!(file.settings().config.history_cap, 7);
+        assert_eq!(file.startup_report(), Vec::<String>::new());
+    }
+
+    /// Writes one bad value beside two good ones, and checks that only the bad
+    /// one falls back and that one warning names it.
+    fn assert_falls_back_alone(bad: &str, key: &str, expected: NotificationsConfig) {
+        let folder = Folder::new();
+        let file = folder.load(&format!("[notifications]\n{bad}\n"));
+        assert_eq!(file.settings().config, expected, "{bad}");
+        let report = file.startup_report();
+        assert_eq!(report.len(), 1, "{report:?}");
+        assert!(report[0].contains(key), "{report:?}");
+        assert!(report[0].contains("[notifications]"), "{report:?}");
+    }
+
+    #[test]
+    fn a_bad_dnd_default_falls_back_alone() {
+        assert_falls_back_alone(
+            "dnd-default = \"sure\"\nhistory-cap = 42\ncritical-bypasses-dnd = false",
+            "dnd-default",
+            NotificationsConfig {
+                dnd_default: false,
+                history_cap: 42,
+                critical_bypasses_dnd: false,
+            },
         );
     }
 
     #[test]
-    fn nonsense_critical_bypasses_dnd_falls_back_to_default() {
-        let toml = r#"critical-bypasses-dnd = "always""#;
-        let config = NotificationsConfig::parse(toml).expect("well-formed TOML");
-        assert!(config.critical_bypasses_dnd);
+    fn a_bad_history_cap_falls_back_alone() {
+        for bad in ["-1", "12.5", "\"lots\""] {
+            assert_falls_back_alone(
+                &format!("dnd-default = true\nhistory-cap = {bad}\ncritical-bypasses-dnd = false"),
+                "history-cap",
+                NotificationsConfig {
+                    dnd_default: true,
+                    history_cap: DEFAULT_HISTORY_CAP,
+                    critical_bypasses_dnd: false,
+                },
+            );
+        }
     }
 
     #[test]
-    fn negative_history_cap_falls_back_to_default() {
-        let toml = "history-cap = -1";
-        let config = NotificationsConfig::parse(toml).expect("well-formed TOML");
-        assert_eq!(config.history_cap, DEFAULT_HISTORY_CAP);
+    fn a_bad_critical_bypasses_dnd_falls_back_alone() {
+        assert_falls_back_alone(
+            "dnd-default = true\nhistory-cap = 42\ncritical-bypasses-dnd = \"always\"",
+            "critical-bypasses-dnd",
+            NotificationsConfig {
+                dnd_default: true,
+                history_cap: 42,
+                critical_bypasses_dnd: true,
+            },
+        );
     }
 
     #[test]
-    fn fractional_history_cap_falls_back_to_default() {
-        let toml = "history-cap = 12.5";
-        let config = NotificationsConfig::parse(toml).expect("well-formed TOML");
-        assert_eq!(config.history_cap, DEFAULT_HISTORY_CAP);
+    fn a_missing_file_gives_the_defaults_without_a_warning() {
+        let folder = Folder::new();
+        assert_defaults_without_a_warning(&ConfigFile::open(Some(&folder.0)));
     }
 
     #[test]
-    fn non_integer_history_cap_falls_back_to_default() {
-        let toml = r#"history-cap = "lots""#;
-        let config = NotificationsConfig::parse(toml).expect("well-formed TOML");
-        assert_eq!(config.history_cap, DEFAULT_HISTORY_CAP);
+    fn a_missing_table_gives_the_defaults_without_a_warning() {
+        let folder = Folder::new();
+        assert_defaults_without_a_warning(&folder.load("[panel]\nedge = \"top\"\n"));
     }
 
     #[test]
-    fn history_cap_accepts_zero() {
-        let config = NotificationsConfig::parse("history-cap = 0").expect("well-formed TOML");
-        assert_eq!(config.history_cap, 0, "a zero-entry history is valid");
+    fn an_empty_table_gives_the_defaults_without_a_warning() {
+        let folder = Folder::new();
+        assert_defaults_without_a_warning(&folder.load("[notifications]\n"));
     }
 
-    /// Syntactically invalid TOML is the one case `parse` itself rejects.
     #[test]
-    fn garbage_is_rejected_by_parse() {
-        let result = NotificationsConfig::parse("this is not = valid [[[ toml");
-        assert!(result.is_err());
+    fn broken_toml_gives_the_defaults_at_start_and_names_the_file() {
+        let folder = Folder::new();
+        let file = folder.load("[notifications]\nhistory-cap = 5\nthis is [[[ not toml\n");
+        assert_eq!(file.settings().config, NotificationsConfig::default());
+        let report = file.startup_report();
+        assert_eq!(report.len(), 1, "{report:?}");
+        assert!(report[0].contains("config.toml"), "{report:?}");
+        assert!(report[0].contains("default settings"), "{report:?}");
     }
 
-    // -- load_from / reload_from: filesystem round trips ------------------
-
-    /// `load_from`'s fallback path, exercised end to end against a temp
-    /// file: a malformed file degrades to full defaults.
     #[test]
-    fn garbage_file_falls_back_to_defaults() {
-        let path = std::env::temp_dir().join(format!(
-            "ratatoskr-test-garbage-{}.toml",
-            std::process::id()
-        ));
-        std::fs::write(&path, "this is not = valid [[[ toml").unwrap();
-
-        let config = NotificationsConfig::load_from(&path);
-
-        std::fs::remove_file(&path).ok();
-        assert_eq!(config, NotificationsConfig::default());
+    fn a_notifications_entry_that_is_not_a_table_gives_the_defaults_and_a_warning() {
+        let folder = Folder::new();
+        let file = folder.load("notifications = 5\n");
+        assert_eq!(file.settings().config, NotificationsConfig::default());
+        assert_eq!(file.startup_report().len(), 1);
     }
 
-    /// A missing file is not an error at all — same defaults, no crash.
     #[test]
-    fn missing_file_falls_back_to_defaults() {
-        let path = std::env::temp_dir().join(format!(
-            "ratatoskr-test-definitely-missing-{}.toml",
-            std::process::id()
-        ));
-        std::fs::remove_file(&path).ok();
-
-        let config = NotificationsConfig::load_from(&path);
-
-        assert_eq!(config, NotificationsConfig::default());
+    fn another_apps_bad_table_does_no_harm() {
+        let folder = Folder::new();
+        let file = folder.load("panel = 5\n\n[notifications]\nhistory-cap = 9\n");
+        assert_eq!(file.settings().config.history_cap, 9);
+        assert_eq!(file.startup_report(), Vec::<String>::new());
     }
 
-    /// `reload_from` on a well-formed edit returns the new config.
     #[test]
-    fn reload_from_a_well_formed_edit_returns_the_new_config() {
-        let path = std::env::temp_dir().join(format!(
-            "ratatoskr-test-reload-ok-{}.toml",
-            std::process::id()
-        ));
-        std::fs::write(&path, "history-cap = 5").unwrap();
+    fn a_warning_is_new_only_once() {
+        let before = vec!["history-cap is wrong".to_string()];
+        assert_eq!(new_warnings(&before, &before), Vec::<String>::new());
 
-        let reloaded = NotificationsConfig::reload_from(&path);
+        let mut now = before.clone();
+        now.push("dnd-default is wrong".to_string());
+        let new = new_warnings(&before, &now);
+        assert_eq!(new.len(), 1, "{new:?}");
+        assert!(new[0].contains("dnd-default"), "{new:?}");
+    }
 
-        std::fs::remove_file(&path).ok();
+    #[test]
+    fn the_old_file_hint_appears_only_when_the_file_exists() {
+        let old = Folder::new();
+        let new = Path::new("/new/midgard");
+        assert_eq!(leftover_warning_in(&old.0, new), None);
+
+        old.write("notifications.toml", "history-cap = 5\n");
+        let warning = leftover_warning_in(&old.0, new).expect("a leftover file");
+        assert!(warning.contains(&old.0.join("notifications.toml").display().to_string()));
+        assert!(warning.contains("/new/midgard/config.toml"), "{warning}");
+        assert!(warning.contains("[notifications]"), "{warning}");
+        assert_eq!(warning.lines().count(), 1);
+    }
+
+    #[test]
+    fn the_old_file_is_neither_read_nor_changed() {
+        let folder = Folder::new();
+        folder.write("notifications.toml", "history-cap = 5\n");
+
+        let file = ConfigFile::open(Some(&folder.0));
+        let _ = leftover_warning_in(&folder.0, &folder.0);
+
+        assert_eq!(file.settings().config, NotificationsConfig::default());
         assert_eq!(
-            reloaded,
-            Some(NotificationsConfig {
-                history_cap: 5,
-                ..NotificationsConfig::default()
-            })
+            fs::read_to_string(folder.0.join("notifications.toml")).unwrap(),
+            "history-cap = 5\n"
         );
+        assert!(!folder.0.join("config.toml").exists());
     }
 
-    /// `reload_from` on a mid-save garbage file keeps the running config —
-    /// `None`, not defaults. This is the behavior that distinguishes it
-    /// from `load_from`/boot: a bad edit must never flash a live daemon
-    /// back to defaults.
     #[test]
-    fn reload_from_a_malformed_edit_keeps_the_running_config() {
-        let path = std::env::temp_dir().join(format!(
-            "ratatoskr-test-reload-garbage-{}.toml",
-            std::process::id()
-        ));
-        std::fs::write(&path, "this is not = valid [[[ toml").unwrap();
-
-        let reloaded = NotificationsConfig::reload_from(&path);
-
-        std::fs::remove_file(&path).ok();
-        assert_eq!(reloaded, None);
-    }
-
-    /// `reload_from` on a file that vanished between the inotify event and
-    /// the read (a delete) resolves to defaults, not "keep the running
-    /// config" — the config no longer exists to keep.
-    #[test]
-    fn reload_from_a_deleted_file_resolves_to_defaults() {
-        let path = std::env::temp_dir().join(format!(
-            "ratatoskr-test-reload-deleted-{}.toml",
-            std::process::id()
-        ));
-        std::fs::remove_file(&path).ok();
-
-        let reloaded = NotificationsConfig::reload_from(&path);
-
-        assert_eq!(reloaded, Some(NotificationsConfig::default()));
-    }
-
-    // -- resolve_path precedence ------------------------------------------
-
-    #[test]
-    fn config_dir_precedence_saola_over_xdg_and_home() {
-        let dir = config_dir_from(
-            Some("/saola/dir".into()),
-            Some("/xdg/dir".into()),
-            Some("/home/jordan".into()),
+    fn the_old_file_is_looked_for_where_the_old_version_looked() {
+        let dir = |saola: Option<&str>, xdg: Option<&str>, home: Option<&str>| {
+            old_config_dir(
+                saola.map(Into::into),
+                xdg.map(Into::into),
+                home.map(Into::into),
+            )
+        };
+        assert_eq!(
+            dir(Some("/saola"), Some("/xdg"), Some("/home/u")),
+            Some(PathBuf::from("/saola"))
         );
-        assert_eq!(dir, Some(PathBuf::from("/saola/dir")));
-    }
-
-    #[test]
-    fn config_dir_precedence_xdg_over_home() {
-        let dir = config_dir_from(None, Some("/xdg/dir".into()), Some("/home/jordan".into()));
-        assert_eq!(dir, Some(PathBuf::from("/xdg/dir/saola")));
-    }
-
-    #[test]
-    fn config_dir_falls_back_to_home() {
-        let dir = config_dir_from(None, None, Some("/home/jordan".into()));
-        assert_eq!(dir, Some(PathBuf::from("/home/jordan/.config/saola")));
-    }
-
-    #[test]
-    fn config_dir_empty_env_vars_are_treated_as_unset() {
-        // `VAR=` in a shell one-liner clears a variable, not names a
-        // directory — the XDG spec's own rule, applied uniformly.
-        let dir = config_dir_from(
-            Some("".into()),
-            Some("".into()),
-            Some("/home/jordan".into()),
+        assert_eq!(
+            dir(None, Some("/xdg"), Some("/home/u")),
+            Some(PathBuf::from("/xdg/saola"))
         );
-        assert_eq!(dir, Some(PathBuf::from("/home/jordan/.config/saola")));
+        assert_eq!(
+            dir(Some(""), Some(""), Some("/home/u")),
+            Some(PathBuf::from("/home/u/.config/saola"))
+        );
+        assert_eq!(dir(None, None, None), None);
     }
 
-    #[test]
-    fn config_dir_none_when_nothing_resolves() {
-        let dir = config_dir_from(None, None, None);
-        assert_eq!(dir, None);
+    /// The whole way through the library's watcher: a broken edit is reported
+    /// as an error (the daemon then keeps what it has), and the next good edit
+    /// arrives as new settings.
+    #[tokio::test]
+    async fn a_broken_edit_is_an_error_and_a_good_one_is_news() {
+        let folder = Folder::new();
+        let file = folder.load("[notifications]\nhistory-cap = 5\n");
+        let mut stream = Box::pin(events(&file));
+        let wait = Duration::from_secs(10);
+
+        folder.write("config.toml", "[notifications\n");
+        let event = tokio::time::timeout(wait, stream.next()).await;
+        assert!(matches!(event, Ok(Some(Event::Error(_)))), "{event:?}");
+
+        folder.write("config.toml", "[notifications]\nhistory-cap = 6\n");
+        let event = tokio::time::timeout(wait, stream.next()).await;
+        let Ok(Some(Event::Changed(settings))) = event else {
+            panic!("expected new settings, got {event:?}");
+        };
+        assert_eq!(settings.config.history_cap, 6);
     }
 }

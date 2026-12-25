@@ -78,9 +78,10 @@ repository = "https://github.com/JorDunn/ratatoskr"
 # picks between them at runtime — `tiny-skia` is the software fallback that
 # keeps a background daemon painting even without a working Vulkan driver,
 # which matters more here than for a foreground app a user would notice and
-# report). `wayland` is still not listed directly — it keeps arriving via
-# `libmidgard`, which enables iced's `wayland` feature itself, and which is incidental, not a dependency this crate should lean on;
-# worth adding explicitly if that ever changes.
+# report). `wayland` is still not listed directly: it keeps arriving through
+# `libmidgard`, which enables iced's `wayland` feature itself. That is
+# incidental, not something this crate should lean on, so add it here if it
+# ever changes.
 iced = { version = "0.14", default-features = false, features = [
     "tokio",
     "svg",
@@ -134,6 +135,15 @@ iced_layershell = "0.19"
 libmidgard = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidgard-v2.4.0", version = "2.4.0", features = [
     "live",
 ] }
+# Survey — 2026-12-25. The shared `config.toml` all Midgard apps read, from
+# the same repository as `libmidgard`. It finds the file, takes out this app's
+# `[notifications]` table and, with `watch`, follows it with inotify.
+# Alternative: keep our own file and our own watcher, which leaves every app
+# with a different place and different rules for a broken edit. The tag must
+# be the same as `libmidgard`'s, so that Cargo builds one `midgard-theme`.
+midgard-config = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidgard-v2.4.0", version = "2.4.0", features = [
+    "watch",
+] }
 # D-Bus. `default-features = false` drops zbus's default `async-io` runtime;
 # `tokio` makes it share the one runtime this crate ever spins up — iced's
 # `tokio` feature builds it, same teaching note as every sibling's
@@ -142,17 +152,17 @@ libmidgard = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidgard-
 # `io.nodetwo.Midgard.Capture1`'s signals — one connection, one runtime, per
 # AGENTS.md's "never two runtimes" rule.
 zbus = { version = "5", default-features = false, features = ["tokio"] }
-# `notifications.toml` (Stage 2). Hand-walked over `toml::Table` — never
-# `#[derive(Deserialize)]`, per AGENTS.md's config rule (one bad knob
-# degrades alone with its own precise warning). Pinned to the same `0.9`
-# line every sibling uses (`saola-capture`, `saola-files`, and
-# `libmidgard`'s own `midgard-theme` crate all depend on `toml = "0.9"`) so
-# Cargo unifies to the already-resolved `toml`/`toml_datetime`/`toml_parser`/
-# `winnow` instance already in the dependency tree via `libmidgard`, rather
-# than building a second major version of the same crate. Default features
-# (pulls `serde` for `Table`/`Value`'s own internal (de)serialization — that
-# is `toml`'s implementation detail, not this crate deriving anything).
+# The `[notifications]` table of `config.toml`, hand-walked over `toml::Table`
+# — never `#[derive(Deserialize)]`, per AGENTS.md's config rule (one bad value
+# falls back alone, with its own warning). Pinned to the same `0.9` line every
+# sibling uses, which `libmidgard`'s own crates also use, so Cargo builds one
+# `toml`.
 toml = "0.9"
+# Survey — 2026-12-25. `midgard-config` hands the table to a type that
+# implements `serde::Deserialize`, so `config.rs` writes that trait by hand and
+# names the crate. No `derive` feature. Already in the tree through `toml` and
+# `zbus`.
+serde = "1"
 # Logging. `tracing` + `tracing-subscriber` (`fmt` layer, `env-filter`
 # feature for `RUST_LOG`-driven verbosity without a recompile), same pick
 # and version line as `saola-session`'s Cargo.toml (the only other sibling
@@ -172,26 +182,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # transitively, so this is a direct declaration of an already-resolved
 # crate, not new weight.
 futures = "0.3"
-# Survey — 2026-08-28 (Stage 2). Live-reload of `notifications.toml`: the
-# kernel's file-change signal, so a config edit reaches the running daemon
-# without a restart (see `src/config_watch.rs`). Same pick, same version
-# line, and same reasoning as `saola-panel`'s `Cargo.toml` (the only sibling
-# to have built this exact feature so far — `inotify = "0.11"`): the safe
-# binding over the raw inotify(7) syscalls, Linux-only, which this whole
-# desktop already is. Chosen over the cross-platform `notify` crate because
-# `notify` spawns and owns its own watcher thread, while inotify's `stream`
-# feature (a default feature; it adapts the inotify fd through tokio's
-# `AsyncFd`, using the `net` feature this crate's `tokio` runtime already
-# pulls in) yields a plain async `Stream` — exactly the shape an iced
-# subscription wants (`iced::stream::channel` in `config_watch.rs`), with no
-# extra thread to bridge. Default features only — `inotify`'s own manifest
-# declares its optional `tokio` dependency with `features = ["net"]`
-# already, so that requirement folds into the single `tokio` instance this
-# crate's dependency tree already resolves (via `iced`'s and `zbus`'s own
-# `tokio` features) rather than needing a direct `tokio` line here.
-inotify = "0.11"
 # Survey — 2026-08-28 (Stage 2, extended Stage 3). Stage 2's own entry
-# covers `time` (`config_watch.rs`'s debounce sleep). Stage 3 adds `rt-
+# covers `time` (now used only by the config tests' timeouts). Stage 3 adds `rt-
 # multi-thread` and `macros`: this crate has never built its *own* tokio
 # runtime before now — Stage 1/2's `main.rs` was fully synchronous, and
 # `iced`'s/`zbus`'s own `tokio` features only wire *them* onto a runtime
@@ -205,36 +197,14 @@ inotify = "0.11"
 # (`Cargo.toml`'s comment there): the D-Bus bridge task and the event-drain
 # loop are two independent long-lived tasks from Stage 3 on, and a
 # `current_thread` runtime would serialize them behind whichever yields
-# last. No direct need for `net`/`io-util`/etc. here (`inotify`'s and
-# `zbus`'s own optional `tokio` dependencies already request what they
-# need — see the `inotify` entry above — and Cargo unifies every request
-# onto the one resolved `tokio` instance the whole tree shares).
+# last. No direct need for `net`/`io-util`/etc. here (`zbus`'s own optional
+# `tokio` dependency already requests what it needs, and Cargo unifies every
+# request onto the one resolved `tokio` instance the whole tree shares).
 tokio = { version = "1", default-features = false, features = [
     "time",
     "rt-multi-thread",
     "macros",
 ] }
-
-[dev-dependencies]
-# Survey — 2026-08-28 (Stage 8). `modules::capture_bridge`'s tests build
-# real `zbus::Message` signal frames with `zbus::Message::signal(..)
-# .build(body)` to exercise the actual wire parse (`decode_capture_signal`/
-# `decode_owner_change`) without a live bus — the same technique
-# `saola-panel::modules::claude`'s own `usage_signal` test helper uses.
-# `Message::build`'s bound is `B: serde::Serialize + zbus::zvariant::
-# DynamicType`, and a generic test helper covering every signal's tuple
-# shape has to name that bound itself, which means naming the `serde`
-# crate. Already resolved in this crate's dependency tree today (via
-# `toml`'s and `zbus`'s own transitive `serde` — `cargo tree -i serde`
-# confirms one shared version), so this is a direct declaration of an
-# already-resolved crate, not new weight, and it is test-only
-# (`[dev-dependencies]`, not `[dependencies]`) because nothing outside
-# `#[cfg(test)]` code in this crate ever names `serde` itself — unlike
-# `saola-panel`, which pulls it into `[dependencies]` because it also uses
-# `serde_json` for real, non-test work. Default features (`std`, `derive`
-# not needed — every body built here is a tuple of types serde already
-# implements `Serialize` for).
-serde = "1"
 
 [profile.dev.package."*"]
 # Same rationale as `saola-capture`'s Cargo.toml (see its dated teaching

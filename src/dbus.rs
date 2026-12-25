@@ -620,7 +620,7 @@ impl ControlService {
     }
 
     /// History length — the same list the notification centre shows,
-    /// capped at `notifications.toml`'s `history-cap`. See README.md's
+    /// capped at the `history-cap` setting. See README.md's
     /// frozen-contract section for why this and not the live toast-stack
     /// count is what the panel badge reflects.
     #[zbus(property)]
