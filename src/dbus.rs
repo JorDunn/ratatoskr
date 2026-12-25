@@ -74,7 +74,7 @@
 //!   — the control interface (and everything built on it later) still
 //!   works.
 //! - `io.nodetwo.Midgard.Notifications1` taken means another
-//!   **`saola-notifications` process** already owns it — nothing else could
+//!   **`ratatoskr` process** already owns it — nothing else could
 //!   legitimately claim this desktop's own reverse-DNS name. That is a genuine
 //!   second instance. [`serve`] reports that as
 //!   [`ServeOutcome::AlreadySecondInstance`] and `main.rs` shuts the daemon
@@ -160,6 +160,14 @@ impl IdAllocator {
         }
     }
 }
+
+/// The server name in the `GetServerInformation` reply.
+///
+/// Apps may match on this value to adapt to a notification server, so it says
+/// what the app does. The Midgard naming rule keeps both the program's own name
+/// (`ratatoskr`) and its alias (`midgard-notifications`) off D-Bus, which is
+/// also why this is spelled out here instead of read from `CARGO_PKG_NAME`.
+const SERVER_NAME: &str = "Midgard Notifications";
 
 /// The frozen `GetCapabilities` reply (PLAN.md Frozen external contracts):
 /// v0.1 supports `body`, `actions`, `icon-static`, and `persistence` —
@@ -367,11 +375,11 @@ impl NotificationsService {
     /// PLAN.md's Frozen external contracts section — `"1.2"` is the
     /// freedesktop Notifications *spec* version this daemon implements,
     /// not this crate's own `CARGO_PKG_VERSION` (which fills the third
-    /// slot instead).
+    /// slot instead). The first is [`SERVER_NAME`].
     async fn get_server_information(&self) -> (String, String, String, String) {
         (
-            "saola-notifications".to_string(),
-            "Saola".to_string(),
+            SERVER_NAME.to_string(),
+            "Midgard".to_string(),
             env!("CARGO_PKG_VERSION").to_string(),
             "1.2".to_string(),
         )
@@ -774,7 +782,7 @@ pub enum ServeOutcome {
         notifications_owned: bool,
         control_state: SharedControlState,
     },
-    /// Another `saola-notifications` process already owns
+    /// Another `ratatoskr` process already owns
     /// `io.nodetwo.Midgard.Notifications1` — see this module's "Name claims"
     /// doc comment for what happens next.
     AlreadySecondInstance,
@@ -831,7 +839,7 @@ pub async fn serve(
         Ok(RequestNameReply::InQueue | RequestNameReply::Exists) | Err(zbus::Error::NameTaken) => {
             tracing::info!(
                 name = NOTIFICATIONS_SERVICE_NAME,
-                "saola-notifications: {NOTIFICATIONS_SERVICE_NAME} is already owned (mako, \
+                "ratatoskr: {NOTIFICATIONS_SERVICE_NAME} is already owned (mako, \
                  dunst, or some other notification daemon) — staying inert on that interface; \
                  the control interface still serves"
             );
@@ -1016,6 +1024,25 @@ mod tests {
             capabilities(),
             vec!["body", "actions", "icon-static", "persistence"]
         );
+    }
+
+    /// Calls the served method itself, so a codename cannot reach the bus
+    /// through this reply unnoticed (see [`SERVER_NAME`]).
+    #[test]
+    fn server_information_matches_the_frozen_contract() {
+        let (events, _receiver) = mpsc::channel(1);
+        let service = NotificationsService {
+            events,
+            next_id: IdAllocator::new(),
+        };
+
+        let (name, vendor, version, spec_version) =
+            iced::futures::executor::block_on(service.get_server_information());
+
+        assert_eq!(name, "Midgard Notifications");
+        assert_eq!(vendor, "Midgard");
+        assert_eq!(version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(spec_version, "1.2");
     }
 
     // ------------------------------------------------------------------

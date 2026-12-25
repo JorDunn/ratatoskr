@@ -10,16 +10,25 @@
 # Zero-touch install (mirrors saola-session/saola-panel): `pacman -U`, log
 # in, done — the graphical-session.target.wants symlink below replaces
 # `systemctl --user enable`, and the unit's own ConditionEnvironment gate
-# (see contrib/systemd/saola-notifications.service) keeps that symlink from
+# (see contrib/systemd/midgard-notifications.service) keeps that symlink from
 # firing under a non-niri desktop installed on the same machine.
 
-pkgname=saola-notifications
+pkgname=ratatoskr
 pkgver=@PKGVER@
 pkgrel=1
-pkgdesc='Notification daemon, toast popups and notification centre for the Saola desktop environment (niri)'
+pkgdesc='Ratatoskr, the notification daemon, toast popups and notification centre for the Midgard desktop environment (niri)'
 arch=('x86_64' 'aarch64')
-url='https://github.com/JorDunn/saola-notifications'
+url='https://github.com/JorDunn/ratatoskr'
 license=('MIT OR Apache-2.0')
+# The package was called saola-notifications, up to 0.2.0. For a package you
+# build and install yourself it is `conflicts` that does the work: pacman asks
+# whether to remove the old package, and stops if the answer is no. `replaces`
+# only acts when the package comes from a repository, during `pacman -Syu`; it
+# is here for the day there is one. `provides` keeps a package that depends on
+# the old name installable.
+replaces=('saola-notifications')
+conflicts=('saola-notifications')
+provides=("saola-notifications=$pkgver")
 # iced/iced_layershell's wgpu renderer links these C libraries (verified
 # against saola-panel's and saola-lockscreen's own depends= lines, which
 # carry the same iced/iced_layershell stack).
@@ -27,13 +36,12 @@ depends=('gcc-libs' 'glibc' 'libxkbcommon' 'wayland' 'vulkan-icd-loader')
 # git: the saola-theme dependency is a git dependency (pinned to a release
 # tag in Cargo.toml), so `cargo fetch` needs git available.
 makedepends=('cargo' 'git')
-source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/$pkgname-v$pkgver.tar.gz")
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')
 
-# GitHub archives of tag saola-notifications-vX.Y.Z unpack to
-# saola-notifications-saola-notifications-vX.Y.Z (repo name + full tag; the
-# leading-"v" strip GitHub applies to v-prefixed tags doesn't fire here).
-_srcdir="$pkgname-$pkgname-v$pkgver"
+# GitHub archives of tag vX.Y.Z unpack to ratatoskr-X.Y.Z (repository name, then
+# the tag without its leading "v").
+_srcdir="$pkgname-$pkgver"
 
 prepare() {
   cd "$_srcdir"
@@ -56,8 +64,11 @@ check() {
 package() {
   cd "$_srcdir"
   install -Dm755 "target/release/$pkgname" "$pkgdir/usr/bin/$pkgname"
-  install -Dm644 contrib/systemd/saola-notifications.service \
-    "$pkgdir/usr/lib/systemd/user/saola-notifications.service"
+  # The alias other apps use to start this one: a relative link, so it
+  # resolves inside $pkgdir too.
+  ln -s "$pkgname" "$pkgdir/usr/bin/midgard-notifications"
+  install -Dm644 contrib/systemd/midgard-notifications.service \
+    "$pkgdir/usr/lib/systemd/user/midgard-notifications.service"
   # The zero-touch piece: a static enablement symlink, the same mechanism
   # the big DEs use to autostart their session daemons. systemd treats it
   # exactly like `systemctl --user enable` had been run — for every user,
@@ -65,8 +76,8 @@ package() {
   # unit's ConditionEnvironment=XDG_CURRENT_DESKTOP=niri is the matching
   # guard that keeps this from starting under a different DE.
   install -d "$pkgdir/usr/lib/systemd/user/graphical-session.target.wants"
-  ln -s ../saola-notifications.service \
-    "$pkgdir/usr/lib/systemd/user/graphical-session.target.wants/saola-notifications.service"
+  ln -s ../midgard-notifications.service \
+    "$pkgdir/usr/lib/systemd/user/graphical-session.target.wants/midgard-notifications.service"
   install -Dm644 LICENSE-MIT "$pkgdir/usr/share/licenses/$pkgname/LICENSE-MIT"
   install -Dm644 LICENSE-APACHE "$pkgdir/usr/share/licenses/$pkgname/LICENSE-APACHE"
 }

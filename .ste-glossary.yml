@@ -1,4 +1,4 @@
-name: saola-notifications
+name: ratatoskr
 # Technical Names — product, protocol, tool, and format names; CLI verbs,
 # subcommands, and flags; config-file keys; D-Bus interface, method, and
 # property names; and other domain nouns this project's docs use as fixed
@@ -8,8 +8,8 @@ name: saola-notifications
 technical_nouns:
   - word: saola
     approved_meaning: The Saola desktop environment and its project family name.
-  - word: saola-notifications
-    approved_meaning: This project — the Saola notification daemon, toast stack, and notification centre.
+  - word: ratatoskr
+    approved_meaning: This project — the Midgard notification daemon, toast stack, and notification centre.
   - word: saola-panel
     approved_meaning: The Saola desktop panel app, and the source of its notification-badge indicator.
   - word: saola-capture
@@ -73,7 +73,7 @@ technical_nouns:
   - word: "false"
     approved_meaning: The boolean value "off".
   - word: daemon
-    approved_meaning: The background service process this project runs (`saola-notifications`).
+    approved_meaning: The background service process this project runs (`ratatoskr`).
   - word: notification
     approved_meaning: A message an app sends to report an event to the user.
     inflections: [notifications]

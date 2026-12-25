@@ -5,12 +5,13 @@ max_retries: 1
 on_failure: escalate
 ---
 
-# saola-notifications — v0.1 build plan
+# ratatoskr — v0.1 build plan
 
 ## Context
 
 Saola is a Rust/iced Linux desktop environment targeting the niri
-compositor. `saola-notifications` is its notification system: the
+compositor. `ratatoskr` (alias `midgard-notifications`; called
+`saola-notifications` up to 0.2.0) is its notification system: the
 freedesktop notification daemon, toast popups, and notification centre.
 Every sibling repo reserves this slot explicitly — saola-panel rejects a
 `notifications` module by name, saola-capture ships an interim toast
@@ -91,7 +92,7 @@ config rules, `saola-notifyctl` CLI, inline reply, media footer, sounds.
   `/org/freedesktop/Notifications`: `Notify`, `CloseNotification`,
   `GetCapabilities`, `GetServerInformation`, signals
   `NotificationClosed(id, reason)` and `ActionInvoked(id, key)`.
-  `GetServerInformation` = ("saola-notifications", "Saola",
+  `GetServerInformation` = ("Midgard Notifications", "Midgard",
   CARGO_PKG_VERSION, "1.2"). `GetCapabilities` v0.1 = `body`, `actions`,
   `icon-static`, `persistence` (no `body-markup`, `sound`,
   `action-icons`).

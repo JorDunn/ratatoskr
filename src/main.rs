@@ -1,4 +1,4 @@
-//! `saola-notifications`: the Saola desktop's freedesktop notification
+//! `ratatoskr`: the Midgard desktop's freedesktop notification
 //! daemon, toast stack and (Stage 7) notification centre — one binary, one
 //! process, one runtime.
 //!
@@ -60,7 +60,7 @@ fn main() -> ExitCode {
 
 /// Sets up `tracing-subscriber`'s `fmt` layer on stderr (which systemd
 /// already journals per-unit for the packaged
-/// `contrib/systemd/saola-notifications.service`) with `RUST_LOG`-driven
+/// `contrib/systemd/midgard-notifications.service`) with `RUST_LOG`-driven
 /// verbosity via `env-filter`, defaulting to `"info"` when `RUST_LOG` is
 /// unset or invalid. Lifted from `saola-session::main::init_tracing` — same
 /// shape, same defaulting rule.
@@ -83,6 +83,9 @@ fn run_daemon() -> ExitCode {
 
     let result = daemon(
         Daemon::boot,
+        // The app-wide layer-shell namespace, not the program's name. The
+        // Midgard naming rule has not settled namespaces yet, so this and the
+        // two per-surface ones below keep their old form on purpose.
         "saola-notifications",
         Daemon::update,
         Daemon::view,
@@ -127,7 +130,7 @@ fn run_daemon() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            tracing::error!(error = %err, "saola-notifications: the daemon event loop failed");
+            tracing::error!(error = %err, "ratatoskr: the daemon event loop failed");
             ExitCode::FAILURE
         }
     }
@@ -389,7 +392,7 @@ impl Daemon {
             dnd_default = config.dnd_default,
             history_cap = config.history_cap,
             critical_bypasses_dnd = config.critical_bypasses_dnd,
-            "saola-notifications: resolved notifications.toml"
+            "ratatoskr: resolved notifications.toml"
         );
 
         let limits = limits_from(&theme, &config);
@@ -597,7 +600,7 @@ impl Daemon {
                 tracing::info!(
                     history_cap = config.history_cap,
                     critical_bypasses_dnd = config.critical_bypasses_dnd,
-                    "saola-notifications: notifications.toml reloaded"
+                    "ratatoskr: notifications.toml reloaded"
                 );
                 // `dnd-default` is deliberately *not* re-applied: it seeds
                 // manual DND at boot, and silently flipping the user's live
@@ -666,7 +669,7 @@ impl Daemon {
                 self.set_recording(state, None);
                 if leaked {
                     tracing::warn!(
-                        "saola-notifications: saola-capture vanished from the bus while a \
+                        "ratatoskr: saola-capture vanished from the bus while a \
                          recording was active — the auto-DND leak guard cleared it"
                     );
                 }
@@ -699,7 +702,7 @@ impl Daemon {
             recording,
             ?kind,
             effective = store::effective_dnd(self.dnd_manual, recording),
-            "saola-notifications: auto-DND (recording) changed"
+            "ratatoskr: auto-DND (recording) changed"
         );
     }
 
@@ -765,7 +768,7 @@ impl Daemon {
             ?effect,
             suppress,
             action_count,
-            "saola-notifications: notification stored"
+            "ratatoskr: notification stored"
         );
 
         // Style guide §6: a replaced card "resets the clock" — and a reset
@@ -941,7 +944,7 @@ impl Daemon {
             needed,
             mapped = ?self.toast_surface,
             mapped_height = self.toast_surface_height,
-            "saola-notifications: toast surface sync"
+            "ratatoskr: toast surface sync"
         );
 
         match (self.toast_surface, needed) {
@@ -1023,7 +1026,7 @@ impl Daemon {
             ?wanted,
             mapped = ?self.centre_surface.map(|surface| surface.mode),
             clamp = ?self.centre_clamp,
-            "saola-notifications: centre surface sync"
+            "ratatoskr: centre surface sync"
         );
 
         match (self.centre_surface, wanted) {
@@ -1067,13 +1070,13 @@ impl Daemon {
                 clamp = height,
                 popover_top = self.theme.sizes.popover_top,
                 screen_edge = self.theme.sizes.shell_edge_gap,
-                "saola-notifications: the compositor measured the notification centre's maximum \
+                "ratatoskr: the compositor measured the notification centre's maximum \
                  height (style guide §6's `100% - 98px`)"
             );
             CentreClamp::Measured(height)
         } else {
             tracing::warn!(
-                "saola-notifications: the compositor did not stretch the notification centre's \
+                "ratatoskr: the compositor did not stretch the notification centre's \
                  measuring surface, so its maximum height is unknown — the centre will hug its \
                  content unclamped and can overhang the screen bottom"
             );
@@ -1094,7 +1097,7 @@ impl Daemon {
         tracing::info!(
             manual,
             effective = store::effective_dnd(manual, self.recording_dnd),
-            "saola-notifications: do-not-disturb changed"
+            "ratatoskr: do-not-disturb changed"
         );
     }
 
@@ -1141,14 +1144,14 @@ impl Daemon {
                 Ok(changed) if !changed.is_empty() => {
                     tracing::debug!(
                         ?changed,
-                        "saola-notifications: io.nodetwo.Midgard.Notifications1 properties changed"
+                        "ratatoskr: io.nodetwo.Midgard.Notifications1 properties changed"
                     );
                 }
                 Ok(_) => {}
                 Err(err) => {
                     tracing::warn!(
                         error = %err,
-                        "saola-notifications: could not emit PropertiesChanged for \
+                        "ratatoskr: could not emit PropertiesChanged for \
                          io.nodetwo.Midgard.Notifications1"
                     );
                 }
@@ -1176,7 +1179,7 @@ impl Daemon {
         let Some(connection) = self.connection.clone() else {
             tracing::warn!(
                 ?ids,
-                "saola-notifications: no session-bus connection yet — NotificationClosed was not \
+                "ratatoskr: no session-bus connection yet — NotificationClosed was not \
                  emitted (the card still left the screen)"
             );
             return Task::none();
@@ -1191,7 +1194,7 @@ impl Daemon {
                         id,
                         reason,
                         error = %err,
-                        "saola-notifications: could not emit NotificationClosed"
+                        "ratatoskr: could not emit NotificationClosed"
                     );
                 }
             }
@@ -1207,7 +1210,7 @@ impl Daemon {
             tracing::warn!(
                 id,
                 key,
-                "saola-notifications: no session-bus connection yet — ActionInvoked was not \
+                "ratatoskr: no session-bus connection yet — ActionInvoked was not \
                  emitted"
             );
             return Task::none();
@@ -1219,7 +1222,7 @@ impl Daemon {
                     id,
                     key,
                     error = %err,
-                    "saola-notifications: could not emit ActionInvoked"
+                    "ratatoskr: could not emit ActionInvoked"
                 );
             }
         })
@@ -1390,13 +1393,13 @@ impl ShutdownReason {
     fn log(&self) {
         match self {
             ShutdownReason::AlreadySecondInstance => tracing::info!(
-                "saola-notifications: another instance already owns {} — exiting cleanly rather \
+                "ratatoskr: another instance already owns {} — exiting cleanly rather \
                  than running two daemons",
                 dbus::CONTROL_SERVICE_NAME
             ),
             ShutdownReason::BusUnavailable(err) => tracing::error!(
                 error = %err,
-                "saola-notifications: could not serve the D-Bus interfaces — exiting"
+                "ratatoskr: could not serve the D-Bus interfaces — exiting"
             ),
         }
     }
@@ -1457,7 +1460,7 @@ fn dbus_worker_stream() -> impl Stream<Item = Message> {
             }) => {
                 if notifications_owned {
                     tracing::info!(
-                        "saola-notifications: serving {} at {} and {} at {}",
+                        "ratatoskr: serving {} at {} and {} at {}",
                         dbus::NOTIFICATIONS_SERVICE_NAME,
                         dbus::NOTIFICATIONS_OBJECT_PATH,
                         dbus::CONTROL_SERVICE_NAME,
@@ -1465,7 +1468,7 @@ fn dbus_worker_stream() -> impl Stream<Item = Message> {
                     );
                 } else {
                     tracing::info!(
-                        "saola-notifications: {} is already owned by another notification daemon \
+                        "ratatoskr: {} is already owned by another notification daemon \
                          — no toasts will be raised from it; serving only {} at {}",
                         dbus::NOTIFICATIONS_SERVICE_NAME,
                         dbus::CONTROL_SERVICE_NAME,

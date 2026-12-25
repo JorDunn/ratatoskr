@@ -17,12 +17,11 @@ features_always_increment_minor = true
 # (see .github/workflows/release-plz.yml).
 semver_check = false
 git_release_enable = true
-# For a single-crate repo release-plz would default to plain `v{version}`
-# tags; pin the workspace-style name so tags read the same across the Saola
-# repos (saola-theme-v0.2.0, saola-files-v0.1.0, …) — and the release-pr CI
-# job's `git describe --match 'saola-notifications-v*'` baseline lookup
-# depends on it.
-git_tag_name = "{{ package }}-v{{ version }}"
+# Plain `v{version}` tags, such as v0.3.0: the Midgard naming rule for an app
+# repository. The baseline lookup in release-plz.yml, pkgbuild-release.yml and
+# contrib/aur/PKGBUILD all depend on this form. Releases up to 0.2.0 were
+# tagged `saola-notifications-v{version}`; those tags stay.
+git_tag_name = "v{{ version }}"
 changelog_update = true
 
 [changelog]
@@ -34,6 +33,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 """
+# release-plz's default body, plus one thing: the text of a commit's
+# `BREAKING CHANGE:` footer under its line. The default prints only the
+# subject, so what a user has to change by hand would never reach the
+# changelog or the GitHub release.
+body = """
+
+## [{{ version }}]{% if release_link %}({{ release_link }}){% endif %} - {{ timestamp | date(format="%Y-%m-%d") }}
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | upper_first }}
+
+{% for commit in commits -%}
+- {% if commit.scope %}*({{ commit.scope }})* {% endif %}{% if commit.breaking %}[**breaking**] {% endif %}{{ commit.message }}
+{% if commit.breaking_description and commit.breaking_description != commit.message %}
+{{ "  " }}{{ commit.breaking_description | indent(prefix="  ") }}
+{% endif -%}
+{% endfor -%}
+{% endfor %}"""
 # Map conventional commit types onto Keep a Changelog's categories.
 # Order matters: first match wins.
 commit_parsers = [

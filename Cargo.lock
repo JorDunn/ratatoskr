@@ -2794,6 +2794,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a611d15b50743feb4c76b7d03edcb0e64f399c26961e4efe6975bc398be6aa3d"
 
 [[package]]
+name = "ratatoskr"
+version = "0.2.0"
+dependencies = [
+ "futures",
+ "iced",
+ "iced_layershell",
+ "image",
+ "inotify",
+ "saola-theme",
+ "serde",
+ "tokio",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+ "zbus",
+]
+
+[[package]]
 name = "raw-window-handle"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2981,24 +2999,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
 dependencies = [
  "winapi-util",
-]
-
-[[package]]
-name = "saola-notifications"
-version = "0.2.0"
-dependencies = [
- "futures",
- "iced",
- "iced_layershell",
- "image",
- "inotify",
- "saola-theme",
- "serde",
- "tokio",
- "toml",
- "tracing",
- "tracing-subscriber",
- "zbus",
 ]
 
 [[package]]
