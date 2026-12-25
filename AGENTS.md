@@ -21,11 +21,17 @@ stage and says so in its handoff. A stale AGENTS.md is a bug.
 > as an alias (JorDunn/saola-notifications#5). The systemd user unit is
 > `midgard-notifications.service` and starts `/usr/bin/ratatoskr`. Release
 > tags are `v<version>`; the old `saola-notifications-v*` tags stay, and
-> `release-plz.yml` carries a bridge between the two until v0.3.0 is out.
+> `release-plz.yml` carried a bridge between the two until v0.3.0 was out;
+> the bridge has been removed.
 > `GetServerInformation` answers `Midgard Notifications` (vendor `Midgard`, both approved by Jordan), because neither
 > the program's name nor its alias goes on D-Bus. Nothing reads an old name. The
 > layer-shell namespaces keep theirs: that rule is not decided yet. The
 > local checkout folder is still `saola-notifications`.
+>
+> **2026-12-25 — confirmed on a real screen.** Jordan installed 0.3.1 on a
+> real niri session in place of mako. Asked to check a test toast, the panel
+> bell opening the centre, and a capture notification, Jordan reported that
+> everything seems to work. No one has measured it against the style guide.
 >
 > **2026-12-25 — the D-Bus names moved to the Midgard names**
 > (JorDunn/saola-notifications#4, approved by Jordan):
@@ -72,10 +78,9 @@ stage and says so in its handoff. A stale AGENTS.md is a bug.
 > own `debug_assertions`-gated fallback. Fixed (both features added, dated
 > addendum in `Cargo.toml`) — see the review's finding C-1 for the full
 > chain of evidence, including why this likely explains (but does not fully
-> explain — see the review) the "no pixels" finding below. v0.1's one
-> outstanding blocker for a real release is unrelated to code: **nobody has
-> confirmed the toast or the centre actually draw correctly on a real
-> screen**, per the caveat this section has carried since Stage 5.
+> explain — see the review) the "no pixels" finding below. At that time no
+> one had confirmed drawing on a real screen; that happened on 2026-12-25
+> (see the entry above).
 >
 > **Stage 9 done — the control interface finished.**
 > `src/modules/centre.rs` is style guide §6's centre: 460 px
@@ -204,9 +209,8 @@ release build. That is fixed now (`wgpu` + `tiny-skia` added). It does
 **not** explain saola-capture's own control test in the same nested session
 — that binary's `Cargo.toml` never disabled `iced`'s default renderer
 features, so it had a real renderer and was still invisible. Verify surface
-**lifecycle** with `niri msg layers` there; visual confirmation needs a real
-niri session, and per the Stage 10 review that confirmation has never
-actually happened.
+**lifecycle** with `niri msg layers` there; visual checks need a real niri
+session. Surfaces do draw on one (confirmed by Jordan, 2026-12-25).
 
 ## Architecture (binding — PLAN.md's Architecture section is the source)
 
@@ -320,7 +324,7 @@ nests each module's enum. The pattern is documented in saola-panel's
 - **Releases**: Conventional Commits; release-plz generates the version
   and CHANGELOG.md — never hand-edit either. Tags are
   `vX.Y.Z` (up to 0.2.0: `saola-notifications-vX.Y.Z`). User-facing prose (README, commit
-  subjects) is ASD-STE100 Simplified Technical English.
+  subjects) is plain English.
 
 ## Boundaries (binding)
 
