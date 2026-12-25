@@ -605,8 +605,8 @@ sanctioned change to the frozen interface since Stage 9.
 
 **Contract (binding — add it to the Frozen external contracts section
 in this file, to README.md's frozen-contract section, and move it out of
-the "Planned" note in `contrib/notifications/README.md`; ASD-STE100
-prose, `ste100 check` on both docs):**
+the "Planned" note in `contrib/notifications/README.md`; plain
+English):**
 
 - `HasUrgent: b` on `io.nodetwo.Midgard.Notifications1`, emitting standard
   `PropertiesChanged` in `changed_properties` like the other four.

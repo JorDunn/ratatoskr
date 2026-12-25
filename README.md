@@ -15,17 +15,17 @@ saola-notifications," below.
 
 ## Status
 
-Version 0.1. All planned features work: the freedesktop notification
-daemon, the toast stack, the notification centre, and a bridge that
-turns saola-capture signals into native toasts and turns on
-do-not-disturb during a recording. History exists in memory only in
-version 0.1. A restart clears it. The user interface follows the
-[Saola style guide](docs/SAOLA-STYLE-GUIDE.md). [PLAN.md](PLAN.md) has
-the staged build plan. [AGENTS.md](AGENTS.md) has agent conventions.
-[docs/REVIEW-v0.1.md](docs/REVIEW-v0.1.md) has the version 0.1 review.
-One open point from that review: **no test has confirmed that the toast
-or the notification centre draw the way the style guide describes.**
-See "A known limitation," below.
+In use: the maintainer runs it on a real niri session in place of mako. All
+planned features work: the freedesktop notification daemon, the toast stack,
+the notification centre, and a bridge that turns saola-capture signals into
+native toasts and turns on do-not-disturb during a recording. History exists
+in memory only. A restart clears it. See the
+[releases page](https://github.com/JorDunn/ratatoskr/releases) for versions.
+The user interface follows the [Saola style
+guide](docs/SAOLA-STYLE-GUIDE.md); no one has measured the result against it.
+[PLAN.md](PLAN.md) has the staged build plan. [AGENTS.md](AGENTS.md) has agent
+conventions. [docs/REVIEW-v0.1.md](docs/REVIEW-v0.1.md) has the version 0.1
+review.
 
 ## Building
 
@@ -274,25 +274,9 @@ at each time its value changes.
 
 ## A known limitation
 
-No test has confirmed, on a real screen, that a toast card or the
-notification centre draw the way the [style
-guide](docs/SAOLA-STYLE-GUIDE.md) describes them. Every development
-stage tested this daemon inside a nested niri window, for safety (see
-AGENTS.md). In that test, a surface the daemon creates on demand shows
-up in `niri msg layers` with the right name, place, size, and keyboard
-behavior. The surface draws no visible frame. [docs/REVIEW-v0.1.md](docs/
-REVIEW-v0.1.md) has more detail: an earlier build setting left this
-daemon with no working graphics driver in a debug build. Stage 10 fixed
-that setting (see that document's finding C-1). The fix explains a
-blank screen for every debug build up to now. The fix does not explain
-why a release build of a sibling program, `saola-capture`, drew a
-blank screen too, in the same test.
-
-**Run this daemon on a real niri session. Confirm a notification shows
-up before you trust any part of its visual design.** If a notification
-does not show up, a fault remains in how the daemon creates a surface
-after startup, not at startup the way `saola-panel` creates its own
-surfaces. That fault needs its own study.
+Inside a nested niri window, the toast and the notification centre draw no
+visible frame. `niri msg layers` still lists them. Do visual checks on a real
+niri session.
 
 ## License
 
