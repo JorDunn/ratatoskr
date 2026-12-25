@@ -1,19 +1,19 @@
-//! The bridge to `io.saola.Capture1`: native toasts for a screenshot, a
-//! saved recording or a capture-side failure, and the auto-DND that
-//! suppresses toasts (all of them, including critical) for the duration of
-//! a live recording.
+//! The bridge to `io.nodetwo.Midgard.Capture1`: native toasts for a
+//! screenshot, a saved recording or a capture-side failure, and the auto-DND
+//! that suppresses toasts (all of them, including critical) for the duration
+//! of a live recording.
 //!
 //! # No proxy — a `MatchRule`, like `saola-panel::modules::claude` (teaching
 //! note)
 //!
 //! Every other zbus module this crate has (`dbus.rs`'s own served
 //! interfaces) either serves an object or, when it consumes one, does so
-//! with a `#[zbus::proxy]`-generated struct built around a stable
-//! destination and path. That fits `io.saola.Capture1` fine in principle —
-//! it *is* a stable, well-known bus name — but this bridge only ever wants
-//! *signals*, and a generated proxy's signal streams are one more layer
-//! than a bare `zbus::MatchRule` + `zbus::MessageStream::for_match_rule`
-//! needs: no method calls, no cached properties, nothing to keep in sync.
+//! with a `#[zbus::proxy]`-generated struct built around a stable destination
+//! and path. That fits `io.nodetwo.Midgard.Capture1` fine in principle — it
+//! *is* a stable, well-known bus name — but this bridge only ever wants
+//! *signals*, and a generated proxy's signal streams are one more layer than a
+//! bare `zbus::MatchRule` + `zbus::MessageStream::for_match_rule` needs: no
+//! method calls, no cached properties, nothing to keep in sync.
 //! PLAN.md's own Stage 8 task names this shape explicitly and points at
 //! `saola-panel::modules::claude` for it — that module's own doc comment
 //! has the fuller "why not a proxy" case; the short version is the same
@@ -25,13 +25,17 @@
 //!
 //! # The bus schema (frozen by `saola-capture`, copied verbatim)
 //!
-//! Verified against `/home/jordan/Developer/saola-capture/src/dbus.rs`:
-//! bus name and interface name `io.saola.Capture1`
+//! Member names and signatures were verified against
+//! `/home/jordan/Developer/saola-capture/src/dbus.rs`; the bus, interface and
+//! object path names follow the shared Midgard naming rule, which
+//! JorDunn/saola-capture#2 applies on that side:
+//! bus name and interface name `io.nodetwo.Midgard.Capture1`
 //! ([`CAPTURE_SERVICE_NAME`]/[`CAPTURE_INTERFACE`] — the freedesktop
 //! convention of interface name == bus name for a service's own primary
-//! interface), object path `/io/saola/Capture1` ([`CAPTURE_OBJECT_PATH`]),
-//! signals `CaptureTaken(path: s, kind: s)`, `RecordingStarted(kind: s)`,
-//! `RecordingFinished(path: s)`, `Error(message: s)`.
+//! interface), object path `/io/nodetwo/Midgard/Capture1`
+//! ([`CAPTURE_OBJECT_PATH`]), signals `CaptureTaken(path: s, kind: s)`,
+//! `RecordingStarted(kind: s)`, `RecordingFinished(path: s)`,
+//! `Error(message: s)`.
 //!
 //! # `Error` is also a recording terminator (a finding, not PLAN.md's own
 //! words)
@@ -60,13 +64,14 @@
 //! `saola-session::modules::inhibit::watch_for_vanished_peers` uses for its
 //! own crashed-peer cleanup (that module's doc comment has the fuller
 //! rationale). Unlike that module's arg-2-only filter (it only cares that
-//! *some* peer released a cookie-holding name), this one filters on arg 0
-//! — the name itself — because it needs to know about *any* change of
-//! `io.saola.Capture1`'s owner, not only the "nobody owns it now" case: a
-//! crashed `saola-capture` immediately replaced by a fresh instance (still
-//! `DoNotQueue`, so there is a real gap, but a supervisor could restart it
-//! fast enough to matter) is exactly as much "the process that was
-//! recording is gone" as a bus name going fully unowned. [`decode_owner_change`]
+//! *some* peer released a cookie-holding name), this one filters on arg 0 —
+//! the name itself — because it needs to know about *any* change of
+//! `io.nodetwo.Midgard.Capture1`'s owner, not only the "nobody owns it now"
+//! case: a crashed `saola-capture` immediately replaced by a fresh instance
+//! (still `DoNotQueue`, so there is a real gap, but a supervisor could restart
+//! it fast enough to matter) is exactly as much "the process that was
+//! recording is gone" as a bus name going fully unowned.
+//! [`decode_owner_change`]
 //! is where that distinction is actually drawn (a *fresh* claim from
 //! nothing — `old_owner` empty — is not a vanish; see its own doc comment).
 //!
@@ -117,19 +122,19 @@ use zbus::{Connection, MatchRule, MessageStream};
 use crate::store;
 
 // ============================================================================
-// The frozen `io.saola.Capture1` wire shape — copied, not guessed, from
-// `/home/jordan/Developer/saola-capture/src/dbus.rs`.
+// The frozen `io.nodetwo.Midgard.Capture1` wire shape — copied, not guessed,
+// from `/home/jordan/Developer/saola-capture/src/dbus.rs`.
 // ============================================================================
 
-const CAPTURE_SERVICE_NAME: &str = "io.saola.Capture1";
-const CAPTURE_OBJECT_PATH: &str = "/io/saola/Capture1";
-/// Also `"io.saola.Capture1"` — see the module doc comment's "bus schema"
-/// section for why this is a separate constant from
+const CAPTURE_SERVICE_NAME: &str = "io.nodetwo.Midgard.Capture1";
+const CAPTURE_OBJECT_PATH: &str = "/io/nodetwo/Midgard/Capture1";
+/// Also `"io.nodetwo.Midgard.Capture1"` — see the module doc comment's "bus
+/// schema" section for why this is a separate constant from
 /// [`CAPTURE_SERVICE_NAME`] even though the two strings are identical
 /// today (a `.destination`-shaped name claim and an `.interface`-shaped
 /// match-rule filter are different uses of the same freedesktop
 /// convention, not the same fact spelled twice by accident).
-const CAPTURE_INTERFACE: &str = "io.saola.Capture1";
+const CAPTURE_INTERFACE: &str = "io.nodetwo.Midgard.Capture1";
 
 const DBUS_DAEMON_OBJECT_PATH: &str = "/org/freedesktop/DBus";
 const DBUS_DAEMON_INTERFACE: &str = "org.freedesktop.DBus";
@@ -182,10 +187,10 @@ impl RecordingState {
     }
 
     /// The `NameOwnerChanged` leak guard: capture's ownership of
-    /// `io.saola.Capture1` changed away from what it was. Always lands on
-    /// `Idle`. The returned `bool` is whether this actually cleared a
-    /// *live* auto-DND (`self` was `Recording`) — the caller uses it to
-    /// decide whether "the leak guard fired" is worth a warning log, per
+    /// `io.nodetwo.Midgard.Capture1` changed away from what it was. Always
+    /// lands on `Idle`. The returned `bool` is whether this actually cleared a
+    /// *live* auto-DND (`self` was `Recording`) — the caller uses it to decide
+    /// whether "the leak guard fired" is worth a warning log, per
     /// AGENTS.md's absent-service-degrades-silently rule: a vanish while
     /// already idle (capture exited cleanly after its own
     /// `RecordingFinished`/`Error` already ran, or was simply never
@@ -340,7 +345,7 @@ fn file_name_or_full_path(path: &str) -> String {
 // Message — what this bridge hands `main.rs`.
 // ============================================================================
 
-/// One `io.saola.Capture1` event, or the leak guard firing. `main.rs`
+/// One `io.nodetwo.Midgard.Capture1` event, or the leak guard firing. `main.rs`
 /// nests this as `Message::CaptureBridge(capture_bridge::Message)` and
 /// handles every variant in `Daemon::on_capture_bridge`.
 #[derive(Debug, Clone, PartialEq)]
@@ -471,12 +476,12 @@ async fn watch_capture(sender: &mut mpsc::Sender<Message>) -> zbus::Result<()> {
 }
 
 /// Decodes one message already known (by the match rule that delivered it)
-/// to be a signal on `io.saola.Capture1` at `/io/saola/Capture1`, or `None`
-/// for a member this crate doesn't know (a future capture signal this
-/// build predates) or a body that doesn't match the frozen signature (a
-/// hand-typed `busctl emit` with the wrong types) — the same skip-don't-die
-/// posture `saola-panel::modules::claude::fold` uses for an unrecognized
-/// status string.
+/// to be a signal on `io.nodetwo.Midgard.Capture1` at
+/// `/io/nodetwo/Midgard/Capture1`, or `None` for a member this crate doesn't
+/// know (a future capture signal this build predates) or a body that doesn't
+/// match the frozen signature (a hand-typed `busctl emit` with the wrong types)
+/// — the same skip-don't-die posture `saola-panel::modules::claude::fold` uses
+/// for an unrecognized status string.
 ///
 /// A free function taking the real `&zbus::Message` (rather than loose
 /// strings) so the tests below can exercise the *real* parse, wrong-body

@@ -46,7 +46,7 @@ line and keeps running under its own name only. The control interface,
 the capture bridge, and the toast and centre surfaces work either way. A
 second copy of this daemon exits at once with a normal exit code,
 instead of fighting the first copy for its own bus name,
-`io.saola.Notifications1`.
+`io.nodetwo.Midgard.Notifications1`.
 
 For a packaged install, `contrib/systemd/saola-notifications.service`
 is a `systemd --user` unit. The unit starts the daemon under a niri
@@ -127,9 +127,10 @@ shared by iced and zbus. Full binding rules — surface geometry, the D-Bus
 bridge shape, name-claim posture, the module pattern, resilience rules, and
 the zero-hardcoded-style rule with its theme-gap protocol — live in
 [AGENTS.md](AGENTS.md); that document, not this README, is the source of
-truth for contributing code. The staged build plan and its frozen external
-contracts (`org.freedesktop.Notifications`, `io.saola.Notifications1`, the
-consumed `io.saola.Capture1` signals) are in [PLAN.md](PLAN.md).
+truth for contributing code. The staged build plan and its frozen
+external contracts (`org.freedesktop.Notifications`,
+`io.nodetwo.Midgard.Notifications1`, the consumed
+`io.nodetwo.Midgard.Capture1` signals) are in [PLAN.md](PLAN.md).
 
 ### `org.freedesktop.Notifications` (frozen contract)
 
@@ -164,15 +165,15 @@ case).
   each time a notification leaves the toast stack. `reason` is `1`
   when the notification's timeout ran out, `2` when an operator
   dismissed it by hand (a card click, an action pill, or a dismissal
-  through `io.saola.Notifications1`), or `3` after a
+  through `io.nodetwo.Midgard.Notifications1`), or `3` after a
   `CloseNotification` call.
 - `ActionInvoked(u id, s action_key)` — A signal this daemon sends
   when an operator picks one of a notification's action pills, or
   clicks a card that carries a `"default"` action.
 
-### `io.saola.Notifications1` (frozen contract)
+### `io.nodetwo.Midgard.Notifications1` (frozen contract)
 
-`io.saola.Notifications1` is the control interface for the saola-panel
+`io.nodetwo.Midgard.Notifications1` is the control interface for the saola-panel
 indicator. `contrib/notifications/README.md` is the fixed contract file
 for this interface; this section and that file must always agree. This
 part of the document gives the method names, the property names, and the
@@ -181,7 +182,7 @@ name or an output here different. Other software uses this interface at
 this time.
 
 The daemon controls this interface at the object path
-`/io/saola/Notifications1`.
+`/io/nodetwo/Midgard/Notifications1`.
 
 **Methods**
 

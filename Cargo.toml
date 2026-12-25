@@ -165,8 +165,9 @@ saola-theme = { git = "https://github.com/JorDunn/saola-theme", tag = "saola-the
 # `tokio` makes it share the one runtime this crate ever spins up — iced's
 # `tokio` feature builds it, same teaching note as every sibling's
 # Cargo.toml. Serves both frozen interfaces (`org.freedesktop.Notifications`
-# and `io.saola.Notifications1`) and consumes `io.saola.Capture1`'s signals
-# — one connection, one runtime, per AGENTS.md's "never two runtimes" rule.
+# and `io.nodetwo.Midgard.Notifications1`) and consumes
+# `io.nodetwo.Midgard.Capture1`'s signals — one connection, one runtime, per
+# AGENTS.md's "never two runtimes" rule.
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 # `notifications.toml` (Stage 2). Hand-walked over `toml::Table` — never
 # `#[derive(Deserialize)]`, per AGENTS.md's config rule (one bad knob

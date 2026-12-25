@@ -137,11 +137,11 @@ technical_nouns:
     approved_meaning: The condition that stops toast cards from showing.
   - word: dnd
     approved_meaning: Short for do-not-disturb.
-  - word: io.saola.notifications1
+  - word: io.nodetwo.midgard.notifications1
     approved_meaning: This project's own D-Bus control interface name.
   - word: org.freedesktop.notifications
     approved_meaning: The standard freedesktop D-Bus notification interface name.
-  - word: io.saola.capture1
+  - word: io.nodetwo.midgard.capture1
     approved_meaning: The saola-capture app's own D-Bus interface name.
   - word: togglecentre
     approved_meaning: The D-Bus method that opens or closes the notification centre.

@@ -26,8 +26,8 @@
 //! serves `org.freedesktop.Notifications` — the interface every notifying
 //! app (`notify-send`, browsers, chat clients) already knows how to call,
 //! regardless of which desktop it's running on. [`ControlService`] serves
-//! `io.saola.Notifications1` — this desktop's own contract, the one the
-//! saola-panel indicator (and later this crate's own toast/centre modules)
+//! `io.nodetwo.Midgard.Notifications1` — this desktop's own contract, the one
+//! the saola-panel indicator (and later this crate's own toast/centre modules)
 //! will drive. Both are plain Rust structs whose inherent `impl` blocks are
 //! rewritten by the `#[zbus::interface(name = "...")]` macro into a real
 //! `zbus::object_server::Interface` implementation; nothing in this crate
@@ -73,10 +73,10 @@
 //!   this degrades to "stay inert on that interface, log it, keep running"
 //!   — the control interface (and everything built on it later) still
 //!   works.
-//! - `io.saola.Notifications1` taken means another **`saola-notifications`
-//!   process** already owns it — nothing else could legitimately claim
-//!   this desktop's own reverse-DNS name. That is a genuine second
-//!   instance. [`serve`] reports that as
+//! - `io.nodetwo.Midgard.Notifications1` taken means another
+//!   **`saola-notifications` process** already owns it — nothing else could
+//!   legitimately claim this desktop's own reverse-DNS name. That is a genuine
+//!   second instance. [`serve`] reports that as
 //!   [`ServeOutcome::AlreadySecondInstance`] and `main.rs` shuts the daemon
 //!   down with `iced::exit()` (process exit code 0) rather than let two
 //!   daemons fight over one D-Bus contract.
@@ -101,8 +101,8 @@ pub const NOTIFICATIONS_OBJECT_PATH: &str = "/org/freedesktop/Notifications";
 /// The well-known bus name and object path for this desktop's own control
 /// contract (PLAN.md Frozen external contracts) — the saola-panel
 /// indicator's seam into this daemon.
-pub const CONTROL_SERVICE_NAME: &str = "io.saola.Notifications1";
-pub const CONTROL_OBJECT_PATH: &str = "/io/saola/Notifications1";
+pub const CONTROL_SERVICE_NAME: &str = "io.nodetwo.Midgard.Notifications1";
+pub const CONTROL_OBJECT_PATH: &str = "/io/nodetwo/Midgard/Notifications1";
 
 // ============================================================================
 // IdAllocator — the one piece of this file's behavior pure enough, and
@@ -213,19 +213,19 @@ pub enum DaemonEvent {
     /// in-process half, for whichever stage first needs to react to a
     /// close by removing a toast or a history entry.
     CloseNotification { id: u32 },
-    /// `io.saola.Notifications1`'s `ToggleCentre()`.
+    /// `io.nodetwo.Midgard.Notifications1`'s `ToggleCentre()`.
     ToggleCentre,
-    /// `io.saola.Notifications1`'s `OpenCentre()`.
+    /// `io.nodetwo.Midgard.Notifications1`'s `OpenCentre()`.
     OpenCentre,
-    /// `io.saola.Notifications1`'s `CloseCentre()`.
+    /// `io.nodetwo.Midgard.Notifications1`'s `CloseCentre()`.
     CloseCentre,
-    /// `io.saola.Notifications1`'s `SetDnd(b)` — manual DND only; auto-DND
-    /// from a live recording (Stage 8) is a separate signal path entirely
-    /// and never reaches this file.
+    /// `io.nodetwo.Midgard.Notifications1`'s `SetDnd(b)` — manual DND only;
+    /// auto-DND from a live recording (Stage 8) is a separate signal path
+    /// entirely and never reaches this file.
     SetDnd { manual: bool },
-    /// `io.saola.Notifications1`'s `DismissAll()`.
+    /// `io.nodetwo.Midgard.Notifications1`'s `DismissAll()`.
     DismissAll,
-    /// `io.saola.Notifications1`'s `Dismiss(u id)`.
+    /// `io.nodetwo.Midgard.Notifications1`'s `Dismiss(u id)`.
     Dismiss { id: u32 },
 }
 
@@ -401,22 +401,23 @@ impl NotificationsService {
 }
 
 // ============================================================================
-// ControlState — the live snapshot behind io.saola.Notifications1's four
-// properties. This is Stage 9's whole design: `ControlService` cannot borrow
-// `main.rs`'s `Daemon` (it runs on the zbus object server, dispatched from
-// wherever a bus call arrives), so the two sides share a small `Arc<Mutex<_>>`
-// snapshot instead — `Daemon::sync_control_state` writes it every time the
-// daemon's own state changes, and the property getters below only ever read
-// it. Four plain fields behind one lock, not four atomics, because every
-// write updates all four together (see `Daemon::control_state_snapshot`) and
-// a torn read across four independent atomics could hand a caller a
-// `DndActive` computed against a `DndManual` from a different moment.
+// ControlState — the live snapshot behind io.nodetwo.Midgard.Notifications1's
+// four properties. This is Stage 9's whole design: `ControlService` cannot
+// borrow `main.rs`'s `Daemon` (it runs on the zbus object server, dispatched
+// from wherever a bus call arrives), so the two sides share a small
+// `Arc<Mutex<_>>` snapshot instead — `Daemon::sync_control_state` writes it
+// every time the daemon's own state changes, and the property getters below
+// only ever read it. Four plain fields behind one lock, not four atomics,
+// because every write updates all four together (see
+// `Daemon::control_state_snapshot`) and a torn read across four independent
+// atomics could hand a caller a `DndActive` computed against a `DndManual`
+// from a different moment.
 // ============================================================================
 
-/// A frozen instant of `io.saola.Notifications1`'s four properties. See
-/// PLAN.md's Frozen external contracts section for what each one means;
-/// `NotificationCount`'s exact definition (history length — the same list
-/// the notification centre shows) is pinned in README.md's frozen-contract
+/// A frozen instant of `io.nodetwo.Midgard.Notifications1`'s four properties.
+/// See PLAN.md's Frozen external contracts section for what each one means;
+/// `NotificationCount`'s exact definition (history length — the same list the
+/// notification centre shows) is pinned in README.md's frozen-contract
 /// section, not just here, because it's the one property whose meaning
 /// wasn't obvious from its name alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -427,7 +428,7 @@ pub struct ControlState {
     pub centre_open: bool,
 }
 
-/// One of the four `io.saola.Notifications1` properties, named so
+/// One of the four `io.nodetwo.Midgard.Notifications1` properties, named so
 /// [`sync_control_state`] can dispatch to the right zbus-generated
 /// `<property>_changed` method without stringly-typed matching on the
 /// property's wire name.
@@ -546,11 +547,11 @@ pub async fn sync_control_state(
 }
 
 // ============================================================================
-// ControlService — io.saola.Notifications1.
+// ControlService — io.nodetwo.Midgard.Notifications1.
 // ============================================================================
 
-/// The daemon-side implementation of `io.saola.Notifications1`. No id
-/// allocator needed here — every method is a simple trigger. `state` is the
+/// The daemon-side implementation of `io.nodetwo.Midgard.Notifications1`. No
+/// id allocator needed here — every method is a simple trigger. `state` is the
 /// live snapshot [`Daemon::sync_control_state`] (`main.rs`) writes; the
 /// property getters below only ever read it.
 struct ControlService {
@@ -569,44 +570,44 @@ impl ControlService {
         if self.events.clone().try_send(event).is_err() {
             tracing::warn!(
                 method,
-                "io.saola.Notifications1: could not forward {method} to the daemon (channel full \
-                 or the daemon's event loop is gone)"
+                "io.nodetwo.Midgard.Notifications1: could not forward {method} to the \
+                 daemon (channel full or the daemon's event loop is gone)"
             );
         }
     }
 }
 
-#[zbus::interface(name = "io.saola.Notifications1")]
+#[zbus::interface(name = "io.nodetwo.Midgard.Notifications1")]
 impl ControlService {
     async fn toggle_centre(&self) {
-        tracing::info!("io.saola.Notifications1: ToggleCentre");
+        tracing::info!("io.nodetwo.Midgard.Notifications1: ToggleCentre");
         self.forward(DaemonEvent::ToggleCentre, "ToggleCentre");
     }
 
     async fn open_centre(&self) {
-        tracing::info!("io.saola.Notifications1: OpenCentre");
+        tracing::info!("io.nodetwo.Midgard.Notifications1: OpenCentre");
         self.forward(DaemonEvent::OpenCentre, "OpenCentre");
     }
 
     async fn close_centre(&self) {
-        tracing::info!("io.saola.Notifications1: CloseCentre");
+        tracing::info!("io.nodetwo.Midgard.Notifications1: CloseCentre");
         self.forward(DaemonEvent::CloseCentre, "CloseCentre");
     }
 
     /// `SetDnd(b)` — manual DND only (Architecture: `effective_dnd = manual
     /// || recording`; recording auto-DND has no bus setter, by design).
     async fn set_dnd(&self, manual: bool) {
-        tracing::info!(manual, "io.saola.Notifications1: SetDnd");
+        tracing::info!(manual, "io.nodetwo.Midgard.Notifications1: SetDnd");
         self.forward(DaemonEvent::SetDnd { manual }, "SetDnd");
     }
 
     async fn dismiss_all(&self) {
-        tracing::info!("io.saola.Notifications1: DismissAll");
+        tracing::info!("io.nodetwo.Midgard.Notifications1: DismissAll");
         self.forward(DaemonEvent::DismissAll, "DismissAll");
     }
 
     async fn dismiss(&self, id: u32) {
-        tracing::info!(id, "io.saola.Notifications1: Dismiss");
+        tracing::info!(id, "io.nodetwo.Midgard.Notifications1: Dismiss");
         self.forward(DaemonEvent::Dismiss { id }, "Dismiss");
     }
 
@@ -761,11 +762,11 @@ fn byte_array_field(value: &Value<'_>) -> Option<Vec<u8>> {
 /// What [`serve`] settled into.
 #[derive(Debug, Clone)]
 pub enum ServeOutcome {
-    /// This process is serving `io.saola.Notifications1` (and is therefore
-    /// the daemon). `notifications_owned` says whether it *also* owns
-    /// `org.freedesktop.Notifications` — `false` when another notification
-    /// daemon (mako, dunst, …) already does; the control interface and
-    /// everything built on it in later stages work either way.
+    /// This process is serving `io.nodetwo.Midgard.Notifications1` (and is
+    /// therefore the daemon). `notifications_owned` says whether it *also*
+    /// owns `org.freedesktop.Notifications` — `false` when another
+    /// notification daemon (mako, dunst, …) already does; the control
+    /// interface and everything built on it in later stages work either way.
     /// `control_state` is the live snapshot [`ControlService`]'s property
     /// getters read; `main.rs` keeps it and writes every change through
     /// [`sync_control_state`].
@@ -774,8 +775,8 @@ pub enum ServeOutcome {
         control_state: SharedControlState,
     },
     /// Another `saola-notifications` process already owns
-    /// `io.saola.Notifications1` — see this module's "Name claims" doc
-    /// comment for what happens next.
+    /// `io.nodetwo.Midgard.Notifications1` — see this module's "Name claims"
+    /// doc comment for what happens next.
     AlreadySecondInstance,
 }
 
@@ -786,9 +787,9 @@ pub async fn serve(
     connection: &Connection,
     events: mpsc::Sender<DaemonEvent>,
 ) -> zbus::Result<ServeOutcome> {
-    // The live snapshot behind `io.saola.Notifications1`'s four properties —
-    // see this module's "ControlState" doc section. Created here (not
-    // passed in) because this is the one place `ControlService` itself is
+    // The live snapshot behind `io.nodetwo.Midgard.Notifications1`'s four
+    // properties — see this module's "ControlState" doc section. Created here
+    // (not passed in) because this is the one place `ControlService` itself is
     // constructed; `main.rs` gets its clone back via `ServeOutcome::Serving`.
     let control_state: SharedControlState = Arc::new(Mutex::new(ControlState::default()));
 
