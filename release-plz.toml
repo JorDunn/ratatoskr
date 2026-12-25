@@ -23,6 +23,11 @@ git_release_enable = true
 # tagged `saola-notifications-v{version}`; those tags stay.
 git_tag_name = "v{{ version }}"
 changelog_update = true
+# Only these commits may start a release. Without this, any change to a packaged
+# file does, README included, and a docs-only merge gets a release PR with an
+# empty changelog entry. Keep it in step with `commit_parsers` below; the last
+# part matches a breaking change of any type.
+release_commits = "^(security|remove|deprecate|feat|fix|perf|refactor|revert)|^\\w+(\\(.*\\))?!"
 
 [changelog]
 header = """
