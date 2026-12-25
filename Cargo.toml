@@ -1,6 +1,6 @@
 [package]
 name = "ratatoskr"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 description = "Notification daemon, toast popups and notification centre for the Midgard desktop environment"
 license = "MIT OR Apache-2.0"
