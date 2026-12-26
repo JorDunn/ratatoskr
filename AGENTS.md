@@ -241,7 +241,8 @@ session. Surfaces do draw on one (confirmed by Jordan, 2026-12-25).
   booting with ZERO surfaces, spawning them on demand (model on
   saola-capture's `src/main.rs`). One tokio runtime shared by iced and
   zbus (`zbus` with `default-features = false, features = ["tokio"]`) —
-  never two runtimes.
+  never two runtimes. The one exception is the thread `midgard-config`
+  watches the config file on (see Conventions).
 - **Two surface roles**, both `Layer::Overlay`, exclusive zone 0, anchored
   Top|Right:
   - `Toasts`: exists only while the stack is non-empty,
@@ -308,8 +309,13 @@ nests each module's enum. The pattern is documented in saola-panel's
 - An absent service renders nothing rather than killing the process.
 - Every module maps to a signal, never a poll; nothing ticks without a
   documented exception.
-- Time is always injected (`Instant` parameters), never read inside the
-  store — this is what keeps expiry and DND logic unit-testable.
+- Time is always injected, never read inside the store — this is what
+  keeps expiry, history age and DND logic unit-testable. `Instant` for
+  toast timing; `SystemTime` (`Notification::posted_at`) for history age.
+- History has firm limits: at most `history-cap` entries, itself at most
+  1,000 (`config::MAX_HISTORY_CAP`), and nothing older than 30 days
+  (`store::HISTORY_MAX_AGE`). Age is checked only when a notification is
+  added (no timer). A lower cap saved at run time trims at once.
 
 ## Design language and the theme-gap protocol (binding)
 

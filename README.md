@@ -155,8 +155,9 @@ merged):
 # or the control D-Bus interface). An edit applies at the next start.
 dnd-default = false
 
-# Maximum number of notifications kept in the in-memory history. Oldest
-# entries drop first once the cap is reached.
+# Maximum number of notifications kept in the in-memory history, from 0 (no
+# history) to 1000. Oldest entries drop first once the cap is reached. A
+# higher number is reduced to 1000, with a warning.
 history-cap = 100
 
 # Let a critical-urgency notification show as a toast even while manual
@@ -166,6 +167,19 @@ critical-bypasses-dnd = true
 
 # [notifications.apps] is reserved for per-app rules and is ignored for now.
 ```
+
+### History limits
+
+History has two firm limits:
+
+- It never holds more than 1,000 notifications. `history-cap` sets a lower
+  number.
+- It drops notifications older than 30 days. It does this when a new
+  notification arrives, not on a timer, so an idle daemon may hold an old
+  entry until then.
+
+A lower `history-cap` saved while the daemon runs drops the oldest entries at
+once. `0` empties history.
 
 ### Changes and mistakes
 

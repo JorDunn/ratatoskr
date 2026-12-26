@@ -29,11 +29,13 @@
 //!
 //! # Where the clock is read
 //!
-//! Twice, both in this file: [`Daemon::update`] stamps `Instant::now()` on the
-//! event it is handling, and [`Daemon::view`] reads it to place each card in
-//! its animation. Nothing in `store.rs` or `modules/toast.rs` ever reads the
-//! clock — that is what makes the expiry and animation math unit-testable
-//! (AGENTS.md's Resilience rules).
+//! Only in this file: [`Daemon::update`] stamps `Instant::now()` on the event
+//! it is handling, and [`Daemon::view`] reads it to place each card in its
+//! animation. An arriving notification also gets the wall-clock time
+//! (`SystemTime::now()`), which only the history's age limit uses. Nothing in
+//! `store.rs` or `modules/toast.rs` ever reads either clock — that is what
+//! makes the expiry, age and animation math unit-testable (AGENTS.md's
+//! Resilience rules).
 
 mod config;
 mod dbus;
@@ -45,7 +47,7 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use iced::futures::channel::mpsc;
 use iced::futures::{SinkExt, Stream, StreamExt};
@@ -693,8 +695,10 @@ impl Daemon {
     ///
     /// `dnd-default` is deliberately *not* re-applied: it seeds manual DND at
     /// start-up, and silently flipping the user's live DND state because they
-    /// edited the file would be a surprise. `history-cap` takes effect on the
-    /// next push rather than trimming what is already held.
+    /// edited the file would be a surprise. A lower `history-cap` trims history
+    /// at once, so an open centre and `NotificationCount` follow. No
+    /// `NotificationClosed` is sent for a trimmed entry, the same as when a new
+    /// notification pushes one out.
     fn on_settings_changed(&mut self, settings: config::Settings) -> Task<Message> {
         for warning in config::new_warnings(&self.config_warnings, &settings.warnings) {
             tracing::warn!("ratatoskr: {warning}");
@@ -709,7 +713,9 @@ impl Daemon {
         );
         self.limits.history_cap = config.history_cap;
         self.config = config;
-        Task::none()
+        self.store.trim_history(config.history_cap);
+        // Both are no-ops when nothing was trimmed.
+        Task::batch([self.sync_centre_surface(), self.sync_control_state()])
     }
 
     /// The Midgard theme or the light/dark mode changed. Text sizes and
@@ -739,7 +745,7 @@ impl Daemon {
     fn on_notify(&mut self, request: NotifyRequest) -> Task<Message> {
         let now = Instant::now();
         let replaces_id = request.replaces_id;
-        let notification = request.into_notification(now);
+        let notification = request.into_notification(SystemTime::now());
         self.push_notification(notification, replaces_id, now)
     }
 
@@ -840,7 +846,7 @@ impl Daemon {
             expire_timeout: -1,
             transient: false,
             resident: false,
-            posted_at: now,
+            posted_at: SystemTime::now(),
         };
         self.push_notification(notification, 0, now)
     }
@@ -1422,8 +1428,8 @@ enum Message {
 /// puts it on a `tokio` worker thread, where a slow filesystem costs a late
 /// toast rather than a stalled frame.
 ///
-/// `posted_at` is the one field left unset, because `Instant::now()` is read
-/// in `update` and nowhere else — see [`NotifyRequest::into_notification`].
+/// `posted_at` is the one field left unset, because the clock is read in
+/// `update` and nowhere else — see [`NotifyRequest::into_notification`].
 #[derive(Debug, Clone)]
 struct NotifyRequest {
     id: u32,
@@ -1441,7 +1447,7 @@ struct NotifyRequest {
 }
 
 impl NotifyRequest {
-    fn into_notification(self, now: Instant) -> store::Notification {
+    fn into_notification(self, posted_at: SystemTime) -> store::Notification {
         store::Notification {
             id: self.id,
             app_name: self.app_name,
@@ -1454,7 +1460,7 @@ impl NotifyRequest {
             expire_timeout: self.expire_timeout,
             transient: self.transient,
             resident: self.resident,
-            posted_at: now,
+            posted_at,
         }
     }
 }
@@ -1667,6 +1673,7 @@ fn dbus_worker_stream() -> impl Stream<Item = Message> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
     use std::time::Duration;
 
     use midgard::theme::{INDEX_TOML, Mode, ResolveOptions, ThemeFile};
@@ -2119,7 +2126,7 @@ mod tests {
         let (mut daemon, _boot) = boot_test_daemon();
         let _ = daemon.on_theme_changed(Arc::new(theme.clone()));
         let policy = modules::toast::rest_policy(
-            &notify_request(1, "slack").into_notification(Instant::now()),
+            &notify_request(1, "slack").into_notification(SystemTime::now()),
         );
 
         assert_eq!(
@@ -2130,7 +2137,7 @@ mod tests {
         assert_eq!(daemon.limits.toast_envelope_ms, 0);
 
         let shown = Instant::now();
-        let notification = notify_request(1, "slack").into_notification(shown);
+        let notification = notify_request(1, "slack").into_notification(SystemTime::now());
         daemon
             .store
             .notify(notification, 0, false, shown, &daemon.limits);
@@ -2203,6 +2210,111 @@ mod tests {
         assert_eq!(daemon.limits.history_cap, 7);
         assert!(!daemon.config.critical_bypasses_dnd);
         assert!(!daemon.dnd_manual, "dnd-default is a start-up value only");
+    }
+
+    fn settings_with_cap(history_cap: usize, warnings: &[&str]) -> Message {
+        Message::Config(midgard_config::Event::Changed(config::Settings {
+            config: config::NotificationsConfig {
+                history_cap,
+                ..config::NotificationsConfig::default()
+            },
+            warnings: strings(warnings),
+        }))
+    }
+
+    #[test]
+    fn a_lowered_history_cap_trims_history_and_the_open_centre_at_once() {
+        let mut daemon = open_centre_daemon();
+        for id in 1..=3 {
+            let _ = daemon.on_notify(notify_request(id, "slack"));
+        }
+        let three_rows = centre_mode(&daemon);
+
+        let _ = daemon.update(settings_with_cap(1, &[]));
+
+        assert_eq!(daemon.store.history().len(), 1);
+        assert_eq!(daemon.store.history()[0].id, 3);
+        assert_eq!(daemon.control_state_snapshot().notification_count, 1);
+        assert_ne!(centre_mode(&daemon), three_rows);
+    }
+
+    #[test]
+    fn a_history_cap_of_zero_empties_history_at_once() {
+        let mut daemon = open_centre_daemon();
+        let empty = centre_mode(&daemon);
+        let _ = daemon.on_notify(notify_request(1, "slack"));
+
+        let _ = daemon.update(settings_with_cap(0, &[]));
+
+        assert!(daemon.store.history().is_empty());
+        assert_eq!(daemon.control_state_snapshot().notification_count, 0);
+        assert_eq!(centre_mode(&daemon), empty);
+    }
+
+    /// Everything logged at WARN or above while `run` runs on this thread.
+    fn warnings_logged_by(run: impl FnOnce()) -> String {
+        #[derive(Clone, Default)]
+        struct Log(Arc<Mutex<Vec<u8>>>);
+
+        impl std::io::Write for Log {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                if let Ok(mut log) = self.0.lock() {
+                    log.extend_from_slice(bytes);
+                }
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || writer.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, run);
+        let bytes = log.0.lock().map(|log| log.clone()).unwrap_or_default();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    #[test]
+    fn a_warning_is_not_logged_again_after_an_unrelated_change() {
+        let mut daemon = boot_daemon();
+        let typo = "dnd-default 5 is not a boolean";
+
+        let log = warnings_logged_by(|| {
+            let _ = daemon.update(settings_with_cap(100, &[typo]));
+            let _ = daemon.update(settings_with_cap(50, &[typo]));
+        });
+
+        assert_eq!(log.matches(typo).count(), 1, "{log}");
+        assert_eq!(daemon.limits.history_cap, 50);
+    }
+
+    #[test]
+    fn a_broken_config_edit_keeps_the_current_settings() {
+        let dir = std::env::temp_dir().join(format!("ratatoskr-broken-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a temporary folder");
+        std::fs::write(dir.join("config.toml"), "this is [[[ not toml\n").expect("a file");
+        let broken = config::ConfigFile::open(Some(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+        let error = broken.load_error().expect("the file is broken").clone();
+
+        let mut daemon = boot_daemon();
+        let _ = daemon.update(settings_with_cap(7, &[]));
+        let _ = daemon.on_notify(notify_request(1, "slack"));
+
+        let log = warnings_logged_by(|| {
+            let _ = daemon.update(Message::Config(midgard_config::Event::Error(error)));
+        });
+
+        assert!(log.contains("keeping the current settings"), "{log}");
+        assert_eq!(daemon.config.history_cap, 7);
+        assert_eq!(daemon.limits.history_cap, 7);
+        assert_eq!(daemon.store.history().len(), 1);
     }
 
     #[test]
