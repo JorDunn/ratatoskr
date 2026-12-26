@@ -23,6 +23,11 @@ stage and says so in its handoff. A stale AGENTS.md is a bug.
 > and `src/config_watch.rs` and the direct `inotify` dependency are gone.
 > Older entries below describe the old file.
 >
+> **2026-12-25 — history is kept on disk** (JorDunn/ratatoskr#18), in
+> `~/.local/state/midgard/ratatoskr/state.db`, through the `state` feature of
+> `midgard-config`. See "History on disk" under Architecture. No one has
+> checked a centre with restored entries on a real screen yet.
+>
 > Work is tracked as GitHub issues in JorDunn/ratatoskr, with this repo's
 > settings (board, branches, gate, what needs Jordan) in `docs/DISPATCH.md`.
 > PLAN.md is the v0.1 build plan; its binding sections still hold.
@@ -213,6 +218,8 @@ export NIRI_SOCKET=/run/user/1000/niri.wayland-2.<pid>.sock   # for `niri msg`
 dbus-run-session -- bash -c '…'          # mako owns org.freedesktop.Notifications on
                                          # the real bus, so the daemon AND notify-send
                                          # must share one disposable bus
+                                         # also set MIDGARD_STATE_DIR and MIDGARD_CONFIG_DIR
+                                         # to temporary folders, or it uses the real history
 niri msg layers                          # the only introspection that lists layer surfaces
 grim shot.png                            # composited output of the nested compositor
 ```
@@ -242,7 +249,8 @@ session. Surfaces do draw on one (confirmed by Jordan, 2026-12-25).
   saola-capture's `src/main.rs`). One tokio runtime shared by iced and
   zbus (`zbus` with `default-features = false, features = ["tokio"]`) —
   never two runtimes. The one exception is the thread `midgard-config`
-  watches the config file on (see Conventions).
+  watches the config file on (see Conventions). The history thread below is a
+  plain thread without a runtime.
 - **Two surface roles**, both `Layer::Overlay`, exclusive zone 0, anchored
   Top|Right:
   - `Toasts`: exists only while the stack is non-empty,
@@ -272,6 +280,24 @@ session. Surfaces do draw on one (confirmed by Jordan, 2026-12-25).
   never answers the bus. Signals are emitted from `update` via
   `Task::future` + the interface's `SignalEmitter` once `BusReady`
   delivers the connection.
+- **History on disk**: `src/history.rs` has a thread that owns the SQLite
+  database; nothing on the UI thread waits for it.
+  - The store does no I/O. Each method that changes history notes a
+    `store::Change`; `Daemon::update` sends them to the thread after every
+    message. A new way to change history must go through `Store`, and then it
+    reaches the disk by itself.
+  - The database is opened on `Message::BusReady`, which means that the control
+    name is ours. A second instance never opens it.
+  - An entry is named by its `store::EntryKey`. Bus ids start at 1 on each run,
+    so a restored entry has none (`HistoryEntry::bus_id`): no bus id matches
+    it, and removing it emits no `NotificationClosed`.
+  - Transient notifications are never written. Deleted text is overwritten
+    (`secure_delete`, and the write-ahead log is emptied after each removal).
+  - `history::UPGRADES` is permanent: only add steps to its end.
+  - Without a usable database, one warning is logged and history stays in
+    memory.
+  - Tests pass a temporary folder as `history::Place`. Never open the real
+    `~/.local/state/midgard`, by hand either: set `MIDGARD_STATE_DIR`.
 - **Name claims**: `RequestNameFlags::DoNotQueue` alone, never
   `ReplaceExisting`. `org.freedesktop.Notifications` taken (mako/dunst
   running) → log and keep running; `io.nodetwo.Midgard.Notifications1` taken →
@@ -315,7 +341,8 @@ nests each module's enum. The pattern is documented in saola-panel's
 - History has firm limits: at most `history-cap` entries, itself at most
   1,000 (`config::MAX_HISTORY_CAP`), and nothing older than 30 days
   (`store::HISTORY_MAX_AGE`). Age is checked only when a notification is
-  added (no timer). A lower cap saved at run time trims at once.
+  added and when the saved history has loaded (no timer). A lower cap saved
+  at run time trims at once.
 
 ## Design language and the theme-gap protocol (binding)
 
@@ -372,7 +399,6 @@ nests each module's enum. The pattern is documented in saola-panel's
 
 ## Boundaries (binding)
 
-- v0.1 history is in-memory only — no persistence.
 - Post-v0.1 roadmap, do NOT build now: per-app config rules,
   `saola-notifyctl` CLI, inline reply, media footer, sounds.
 - Never run `sudo`; never edit Jordan's niri or user config — print the

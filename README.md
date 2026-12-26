@@ -18,8 +18,8 @@ saola-notifications," below.
 In use: the maintainer runs it on a real niri session in place of mako. All
 planned features work: the freedesktop notification daemon, the toast stack,
 the notification centre, and a bridge that turns saola-capture signals into
-native toasts and turns on do-not-disturb during a recording. History exists
-in memory only. A restart clears it. See the
+native toasts and turns on do-not-disturb during a recording. History is kept
+on disk and is still there after a restart; see "What is stored," below. See the
 [releases page](https://github.com/JorDunn/ratatoskr/releases) for versions.
 The user interface follows the
 [Midgard style guide](https://github.com/JorDunn/libmidgard/blob/libmidgard-v2.4.0/design/MIDGARD-STYLE-GUIDE.md);
@@ -38,6 +38,9 @@ cargo build --release
 Standard `cargo build`/`cargo test`/`cargo clippy --all-targets -- -D
 warnings`/`cargo fmt --check` — see [AGENTS.md](AGENTS.md)'s Commands
 section for the full verify sequence CI runs.
+
+The build needs a C compiler (`cc`): SQLite is compiled from source into the
+program. The system does not need SQLite.
 
 ## Running
 
@@ -110,6 +113,7 @@ one shared D-Bus session bus:
 ```bash
 niri &                                  # a niri window opens; its own log names its Wayland socket
 export WAYLAND_DISPLAY=wayland-2        # whatever that log printed
+export MIDGARD_STATE_DIR=$(mktemp -d)   # not your real history
 dbus-run-session -- bash -c '
   ./target/release/ratatoskr &
   notify-send "Hello" "A test notification"
@@ -155,9 +159,9 @@ merged):
 # or the control D-Bus interface). An edit applies at the next start.
 dnd-default = false
 
-# Maximum number of notifications kept in the in-memory history, from 0 (no
-# history) to 1000. Oldest entries drop first once the cap is reached. A
-# higher number is reduced to 1000, with a warning.
+# Maximum number of notifications kept in history, from 0 (no history, and
+# what is stored on disk is deleted) to 1000. Oldest entries drop first once
+# the cap is reached. A higher number is reduced to 1000, with a warning.
 history-cap = 100
 
 # Let a critical-urgency notification show as a toast even while manual
@@ -174,12 +178,44 @@ History has two firm limits:
 
 - It never holds more than 1,000 notifications. `history-cap` sets a lower
   number.
-- It drops notifications older than 30 days. It does this when a new
-  notification arrives, not on a timer, so an idle daemon may hold an old
+- It drops notifications older than 30 days. It does this at start-up and when
+  a new notification arrives, not on a timer, so an idle daemon may hold an old
   entry until then.
 
 A lower `history-cap` saved while the daemon runs drops the oldest entries at
 once. `0` empties history.
+
+### What is stored
+
+History is saved on disk, so the notification centre still shows it after a
+restart of the daemon or the computer.
+
+- **What:** the app name, title, body, urgency and arrival time of each
+  notification in history. This is the text as the app sent it, without
+  encryption, and it can be private. Pictures and buttons are not stored, so a
+  restored notification shows neither. A notification that its app marks as
+  transient (a volume change, for example) is never stored; the centre shows it
+  until the daemon stops.
+- **Where:** `ratatoskr/state.db` in the Midgard state folder:
+  `$MIDGARD_STATE_DIR`, else `$XDG_STATE_HOME/midgard`, else
+  `~/.local/state/midgard`. Only your user can read the folder.
+- **For how long:** as long as it is in history (see "History limits," above).
+- **How to clear it:** use "Clear all" in the notification centre, or call
+  `DismissAll()`. To delete one notification, click it in the centre. Deleted
+  text is overwritten in the files, not only marked as deleted.
+- **How to turn it off:** set `history-cap = 0`. This deletes what is stored,
+  at once or at the next start, and the centre then stays empty. There is no
+  setting that keeps history in memory only.
+
+If the database cannot be used, the daemon logs one warning and keeps history
+in memory until it stops. A damaged database is moved to
+`state-damaged-1.db` (or the next free number) in the same folder, and a new
+one is made. The daemon never deletes that file, and clearing history does not
+change it. Delete it by hand.
+
+The daemon's log is separate: it has the app name and title of each
+notification, and clearing history does not remove them from the system
+journal.
 
 ### Changes and mistakes
 
@@ -298,7 +334,9 @@ The daemon controls this interface at the object path
 Each dismissal through this interface sends a `NotificationClosed(id, 2)`
 signal from `org.freedesktop.Notifications`. This interface sends one
 signal for each notification it removes. The value `2` in this signal
-shows that an operator asked to dismiss the notification.
+shows that an operator asked to dismiss the notification. A notification
+restored from an earlier run gets no signal, because its `id` is no longer in
+use. `DismissAll()` removes such notifications too. `Dismiss` cannot name one.
 
 **Properties**
 
@@ -310,7 +348,10 @@ at each time its value changes.
   History holds at most `history-cap` notifications (see Schema, above).
   When history holds `history-cap` notifications, one saved notification
   drops out each time a new notification comes in. Then this number stops
-  rising.
+  rising. The number includes notifications restored from earlier runs, so it
+  can go up soon after start-up with no new notification. It can also go down
+  with no dismissal: when notifications older than 30 days are dropped, or
+  when a lower `history-cap` is saved.
 - `DndActive: b` — This property is `true` when do-not-disturb applies at
   this time, from `DndManual` or from an active saola-capture recording.
 - `DndManual: b` — This property is `true` when an operator sets

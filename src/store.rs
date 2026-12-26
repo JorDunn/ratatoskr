@@ -1,5 +1,6 @@
 //! The pure notification model — hint parsing, markup stripping, expiry and
-//! DND policy, and the in-memory toast/history store.
+//! DND policy, and the toast/history store. It is all in memory; `history.rs`
+//! keeps a copy of history on disk.
 //!
 //! # Hard constraints (PLAN.md Stage 4 — read before touching this file)
 //!
@@ -836,16 +837,120 @@ pub enum NotifyEffect {
     SuppressedByDnd,
 }
 
-/// The in-memory notification store: the toast stack, the capped history
-/// list, and which app groups are collapsed in the centre view.
+/// Names one history entry for as long as the daemon runs.
 ///
-/// **v0.1 has no persistence** (AGENTS.md Boundaries) — this is the whole
-/// of the state; it lives exactly as long as the process does.
+/// A bus id cannot do this: bus ids start again at 1 on each run, so an entry
+/// from an earlier run and a new one can have had the same id. The two kinds
+/// here can never be equal, also while the database is still loading and
+/// nobody knows yet which rows it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryKey {
+    /// Loaded from the database, where it has this row id.
+    Restored(i64),
+    /// Arrived in this run: 1 for the first one, and so on.
+    New(i64),
+}
+
+/// One entry of the history list.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HistoryEntry {
+    pub key: EntryKey,
+    pub notification: Notification,
+    /// Whether the database has this entry, or has been told to save it.
+    saved: bool,
+}
+
+impl HistoryEntry {
+    /// The id apps know this notification by. `None` for a restored entry:
+    /// its id belonged to an earlier run, so nothing on the bus may name it.
+    pub fn bus_id(&self) -> Option<u32> {
+        match self.key {
+            EntryKey::New(_) => Some(self.notification.id),
+            EntryKey::Restored(_) => None,
+        }
+    }
+}
+
+/// The part of a notification that is kept on disk. No picture and no
+/// actions: nobody is left to answer an action after a restart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedNotification {
+    pub app_name: String,
+    pub summary: String,
+    pub body: String,
+    pub urgency: Urgency,
+    pub posted_at: SystemTime,
+}
+
+impl SavedNotification {
+    fn of(notification: &Notification) -> Self {
+        Self {
+            app_name: notification.app_name.clone(),
+            summary: notification.summary.clone(),
+            body: notification.body.clone(),
+            urgency: notification.urgency,
+            posted_at: notification.posted_at,
+        }
+    }
+
+    fn into_notification(self) -> Notification {
+        Notification {
+            // Never a real bus id; see `HistoryEntry::bus_id`.
+            id: 0,
+            app_name: self.app_name,
+            app_icon: String::new(),
+            summary: self.summary,
+            body: self.body,
+            actions: Vec::new(),
+            urgency: self.urgency,
+            image: None,
+            expire_timeout: -1,
+            transient: false,
+            resident: false,
+            posted_at: self.posted_at,
+        }
+    }
+}
+
+/// What the database held at start-up, oldest first, each with its row id.
+pub type SavedRows = Vec<(i64, SavedNotification)>;
+
+/// One change to history that the database has to follow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    /// Add this entry, or overwrite it.
+    Save(EntryKey, SavedNotification),
+    Remove(Vec<EntryKey>),
+    /// Delete everything, including rows that were never loaded.
+    Clear,
+}
+
+/// Where the store is with the entries saved by earlier runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Load {
+    /// They have not arrived yet.
+    #[default]
+    Waiting,
+    /// History was cleared before they arrived, so they are not wanted.
+    Unwanted,
+    Done,
+}
+
+/// The notification model: the toast stack, the capped history list, and
+/// which app groups are collapsed in the centre view.
+///
+/// It does no input or output. History outlives the process because every
+/// method that changes it also notes a [`Change`], which `main.rs` hands to
+/// the database's thread (`history.rs`) after each message.
 #[derive(Debug, Default)]
 pub struct Store {
     toasts: Vec<ToastEntry>,
-    history: Vec<Notification>,
+    history: Vec<HistoryEntry>,
     collapsed: HashSet<String>,
+    load: Load,
+    /// The number in the newest [`EntryKey::New`].
+    last_key: i64,
+    changes: Vec<Change>,
 }
 
 impl Store {
@@ -861,8 +966,32 @@ impl Store {
     /// arrived in) — Stage 7's centre view groups this by `app_name` **at
     /// view time** (PLAN.md Stage 4: "grouped by app_name at view time"),
     /// not here; this store deliberately stays flat.
-    pub fn history(&self) -> &[Notification] {
+    pub fn history(&self) -> &[HistoryEntry] {
         &self.history
+    }
+
+    /// Hands over what the database has to follow since the last call, oldest
+    /// first.
+    pub fn take_changes(&mut self) -> Vec<Change> {
+        std::mem::take(&mut self.changes)
+    }
+
+    /// Puts the entries saved by earlier runs in front of what has arrived
+    /// since the start, and applies both history limits. They never become
+    /// toasts. If history was cleared in the meantime, they are dropped.
+    ///
+    /// `now` is wall-clock time, for the age limit.
+    pub fn restore(&mut self, rows: SavedRows, now: SystemTime, cap: usize) {
+        let load = std::mem::replace(&mut self.load, Load::Done);
+        if load == Load::Waiting {
+            let restored = rows.into_iter().map(|(row, saved)| HistoryEntry {
+                key: EntryKey::Restored(row),
+                notification: saved.into_notification(),
+                saved: true,
+            });
+            self.history.splice(..0, restored);
+        }
+        self.limit_history(now, cap);
     }
 
     pub fn is_collapsed(&self, app_name: &str) -> bool {
@@ -954,8 +1083,62 @@ impl Store {
     /// empties history. The toast stack is not touched. Also called when
     /// `history-cap` changes while the daemon runs.
     pub fn trim_history(&mut self, cap: usize) {
+        if cap == 0 {
+            // Rows that are still loading count as stored.
+            if !self.history.is_empty() || self.load == Load::Waiting {
+                self.clear_history();
+            }
+            return;
+        }
         let excess = self.history.len().saturating_sub(cap);
-        self.history.drain(..excess);
+        let mut position = 0;
+        self.remove_entries(|_| {
+            position += 1;
+            position <= excess
+        });
+    }
+
+    /// Empties history, on disk too. Entries that are still loading will not
+    /// be shown.
+    fn clear_history(&mut self) {
+        self.history.clear();
+        if self.load == Load::Waiting {
+            self.load = Load::Unwanted;
+        }
+        // The changes before this one no longer matter, and dropping them
+        // keeps their text from being written only to be deleted.
+        self.changes.clear();
+        self.changes.push(Change::Clear);
+    }
+
+    /// Removes every entry for which `gone` is true, on disk too. Every
+    /// removal of single entries goes through here. `gone` sees the entries
+    /// once each, oldest first.
+    fn remove_entries(&mut self, mut gone: impl FnMut(&HistoryEntry) -> bool) {
+        let mut removed = Vec::new();
+        self.history.retain(|entry| {
+            let gone = gone(entry);
+            if gone && entry.saved {
+                removed.push(entry.key);
+            }
+            !gone
+        });
+        if !removed.is_empty() {
+            self.changes.push(Change::Remove(removed));
+        }
+    }
+
+    /// Applies both history limits, with `now` as the time to measure age by.
+    fn limit_history(&mut self, now: SystemTime, cap: usize) {
+        // By entry, not a cut from the front: an entry replaced in place
+        // carries a newer time than its neighbours. `duration_since` is an
+        // `Err` for an entry stamped after `now` (the clock moved backwards),
+        // and such an entry is kept.
+        self.remove_entries(|entry| {
+            now.duration_since(entry.notification.posted_at)
+                .is_ok_and(|age| age > HISTORY_MAX_AGE)
+        });
+        self.trim_history(cap);
     }
 
     /// Removes one toast by id (a click-dismiss or a `Dismiss(id)` control
@@ -983,26 +1166,45 @@ impl Store {
     pub fn dismiss_notification(&mut self, id: u32) -> bool {
         let toast_removed = self.dismiss_toast(id);
         let before = self.history.len();
-        self.history.retain(|n| n.id != id);
+        self.remove_entries(|entry| entry.bus_id() == Some(id));
         toast_removed || self.history.len() != before
     }
 
+    /// Removes one history entry, and its toast if that is still on screen:
+    /// a click on a row of the centre. Returns the bus ids that are owed a
+    /// `NotificationClosed(id, 2)`: none for a restored entry, or for a key
+    /// that is already gone.
+    pub fn dismiss_entry(&mut self, key: EntryKey) -> Vec<u32> {
+        let entry = self.history.iter().find(|entry| entry.key == key);
+        let id = entry.and_then(HistoryEntry::bus_id);
+        self.remove_entries(|entry| entry.key == key);
+        if let Some(id) = id {
+            self.dismiss_toast(id);
+        }
+        id.into_iter().collect()
+    }
+
     /// Clears history **and** the toast stack (the centre's clear-all row),
-    /// returning every id removed so the caller can emit
-    /// `NotificationClosed(id, 2)` for each.
+    /// returning every bus id removed so the caller can emit
+    /// `NotificationClosed(id, 2)` for each. Restored entries have none, so
+    /// an empty answer does not mean that nothing went.
     ///
     /// The two lists are unioned rather than concatenated: a notification
     /// that is both on screen and in history must be reported once, and a
     /// card whose history entry has already aged out past `history_cap` must
     /// still be reported at all.
     pub fn clear_all(&mut self) -> Vec<u32> {
-        let mut ids: Vec<u32> = self.history.iter().map(|n| n.id).collect();
+        let mut ids: Vec<u32> = self
+            .history
+            .iter()
+            .filter_map(HistoryEntry::bus_id)
+            .collect();
         for toast in &self.toasts {
             if !ids.contains(&toast.notification.id) {
                 ids.push(toast.notification.id);
             }
         }
-        self.history.clear();
+        self.clear_history();
         self.toasts.clear();
         ids
     }
@@ -1070,33 +1272,61 @@ impl Store {
         });
     }
 
-    /// The one place history grows. An explicit `replaces_id` that history
-    /// still holds is overwritten in place; anything else is appended.
+    /// The one place history grows while the daemon runs. An explicit
+    /// `replaces_id` that history still holds is overwritten in place;
+    /// anything else is appended.
     ///
     /// Then both limits apply. The arriving notification's own `posted_at`
     /// is "now" for the age limit, so the store still reads no clock. There
     /// is no timer: an old entry stays until the next call here.
     fn upsert_history(&mut self, notification: Notification, replaces_id: u32, cap: usize) {
+        if cap == 0 {
+            // Nothing is kept, so nothing may reach the disk either.
+            self.trim_history(0);
+            return;
+        }
+
         let arrived = notification.posted_at;
         let replaced = self
             .history
             .iter_mut()
-            .find(|n| replaces_id != 0 && n.id == replaces_id);
-        match replaced {
-            Some(existing) => *existing = notification,
-            None => self.history.push(notification),
-        }
+            .find(|entry| replaces_id != 0 && entry.bus_id() == Some(replaces_id));
+        let key = match replaced {
+            Some(entry) => {
+                entry.notification = notification;
+                entry.key
+            }
+            None => {
+                self.last_key += 1;
+                let key = EntryKey::New(self.last_key);
+                self.history.push(HistoryEntry {
+                    key,
+                    notification,
+                    saved: false,
+                });
+                key
+            }
+        };
 
-        // `retain`, not a cut from the front: an entry replaced in place
-        // carries a newer time than its neighbours. `duration_since` is an
-        // `Err` for an entry stamped after `arrived` (the clock moved
-        // backwards), and such an entry is kept.
-        self.history.retain(|n| {
-            arrived
-                .duration_since(n.posted_at)
-                .map_or(true, |age| age <= HISTORY_MAX_AGE)
-        });
-        self.trim_history(cap);
+        self.limit_history(arrived, cap);
+        self.save_entry(key);
+    }
+
+    /// Tells the database about an entry that is new or was replaced. A
+    /// transient one is never written, and one that took the place of a saved
+    /// entry takes that off the disk.
+    fn save_entry(&mut self, key: EntryKey) {
+        let Some(entry) = self.history.iter_mut().find(|entry| entry.key == key) else {
+            return;
+        };
+        let was_saved = entry.saved;
+        entry.saved = !entry.notification.transient;
+        if entry.saved {
+            let saved = SavedNotification::of(&entry.notification);
+            self.changes.push(Change::Save(key, saved));
+        } else if was_saved {
+            self.changes.push(Change::Remove(vec![key]));
+        }
     }
 }
 
@@ -1954,7 +2184,7 @@ mod tests {
         assert_eq!(store.toasts()[0].stopwatch.elapsed(later), Duration::ZERO);
         // History replaced in place, not duplicated.
         assert_eq!(store.history().len(), 1);
-        assert_eq!(store.history()[0].summary, "Updated");
+        assert_eq!(store.history()[0].notification.summary, "Updated");
     }
 
     #[test]
@@ -1983,7 +2213,7 @@ mod tests {
         assert_eq!(store.toasts()[0].notification.summary, "Second wind");
         // History entry for id 1 replaced in place, not duplicated.
         assert_eq!(store.history().len(), 1);
-        assert_eq!(store.history()[0].summary, "Second wind");
+        assert_eq!(store.history()[0].notification.summary, "Second wind");
     }
 
     #[test]
@@ -2004,8 +2234,8 @@ mod tests {
         assert_eq!(store.toasts()[0].stopwatch.elapsed(later), Duration::ZERO);
         // But history has BOTH — two distinct notifications really arrived.
         assert_eq!(store.history().len(), 2);
-        assert_eq!(store.history()[0].id, 1);
-        assert_eq!(store.history()[1].id, 2);
+        assert_eq!(store.history()[0].notification.id, 1);
+        assert_eq!(store.history()[1].notification.id, 2);
     }
 
     #[test]
@@ -2053,7 +2283,7 @@ mod tests {
         assert_eq!(store.toasts()[0].notification.summary, "Summary");
         // History reflects the update.
         assert_eq!(store.history().len(), 1);
-        assert_eq!(store.history()[0].summary, "Suppressed update");
+        assert_eq!(store.history()[0].notification.summary, "Suppressed update");
     }
 
     // ------------------------------------------------------------------
@@ -2072,7 +2302,7 @@ mod tests {
         store.notify(notification(2, "app-b"), 0, false, now, &limits);
         store.notify(notification(3, "app-c"), 0, false, now, &limits);
 
-        let ids: Vec<u32> = store.history().iter().map(|n| n.id).collect();
+        let ids: Vec<u32> = store.history().iter().map(|n| n.notification.id).collect();
         assert_eq!(
             ids,
             vec![2, 3],
@@ -2104,11 +2334,11 @@ mod tests {
             store.notify(notification(id, "app-a"), 0, true, now, &limits);
         }
         assert_eq!(store.history().len(), 1000);
-        assert_eq!(store.history()[0].id, 1);
+        assert_eq!(store.history()[0].notification.id, 1);
 
         store.notify(notification(1001, "app-a"), 0, true, now, &limits);
         assert_eq!(store.history().len(), 1000);
-        assert_eq!(store.history()[0].id, 2);
+        assert_eq!(store.history()[0].notification.id, 2);
     }
 
     // ------------------------------------------------------------------
@@ -2128,7 +2358,7 @@ mod tests {
     }
 
     fn history_ids(store: &Store) -> Vec<u32> {
-        store.history().iter().map(|n| n.id).collect()
+        store.history().iter().map(|n| n.notification.id).collect()
     }
 
     /// Adds `notification` to history without showing a toast.
@@ -2212,7 +2442,7 @@ mod tests {
         add(&mut store, arrived(1, "a", later), 1);
 
         assert_eq!(history_ids(&store), vec![1, 2]);
-        assert_eq!(store.history()[0].posted_at, later);
+        assert_eq!(store.history()[0].notification.posted_at, later);
     }
 
     #[test]
@@ -2452,7 +2682,11 @@ mod tests {
 
         assert!(store.dismiss_notification(1));
         assert_eq!(
-            store.history().iter().map(|n| n.id).collect::<Vec<_>>(),
+            store
+                .history()
+                .iter()
+                .map(|n| n.notification.id)
+                .collect::<Vec<_>>(),
             vec![2],
             "only the dismissed entry leaves history"
         );
@@ -2528,5 +2762,240 @@ mod tests {
     fn clear_all_on_an_empty_store_reports_nothing() {
         let mut store = Store::new();
         assert!(store.clear_all().is_empty());
+    }
+
+    // ------------------------------------------------------------------
+    // Entries restored from disk
+    // ------------------------------------------------------------------
+
+    fn saved(app_name: &str, at: SystemTime) -> SavedNotification {
+        SavedNotification {
+            app_name: app_name.to_string(),
+            summary: "Summary".to_string(),
+            body: "Body".to_string(),
+            urgency: Urgency::Critical,
+            posted_at: at,
+        }
+    }
+
+    fn apps(store: &Store) -> Vec<&str> {
+        let history = store.history().iter();
+        history.map(|n| n.notification.app_name.as_str()).collect()
+    }
+
+    /// A store that has loaded rows 1 (`old-a`) and 2 (`old-b`).
+    fn restored_store() -> Store {
+        let mut store = Store::new();
+        let rows = vec![(1, saved("old-a", wall())), (2, saved("old-b", wall()))];
+        store.restore(rows, wall(), 100);
+        assert_eq!(apps(&store), vec!["old-a", "old-b"]);
+        store
+    }
+
+    #[test]
+    fn restored_entries_go_before_those_that_arrived_during_the_load() {
+        let mut store = Store::new();
+        add(&mut store, arrived(1, "new", wall()), 0);
+
+        let rows = vec![(7, saved("old-a", wall())), (9, saved("old-b", wall()))];
+        store.restore(rows, wall(), 100);
+
+        assert_eq!(apps(&store), vec!["old-a", "old-b", "new"]);
+        assert!(store.toasts().is_empty());
+        assert_eq!(store.history()[0].notification.urgency, Urgency::Critical);
+    }
+
+    #[test]
+    fn restored_entries_keep_to_the_cap_and_the_age_limit() {
+        let mut store = Store::new();
+        add(&mut store, arrived(1, "new", wall()), 0);
+        store.take_changes();
+
+        let too_old = wall() - HISTORY_MAX_AGE - Duration::from_secs(1);
+        let rows = vec![
+            (1, saved("too-old", too_old)),
+            (2, saved("over-the-cap", wall())),
+            (3, saved("kept", wall())),
+        ];
+        store.restore(rows, wall(), 2);
+
+        assert_eq!(apps(&store), vec!["kept", "new"]);
+        let mut removed = Vec::new();
+        for change in store.take_changes() {
+            match change {
+                Change::Remove(keys) => removed.extend(keys),
+                other => panic!("only removals are expected: {other:?}"),
+            }
+        }
+        assert_eq!(removed, [EntryKey::Restored(1), EntryKey::Restored(2)]);
+    }
+
+    #[test]
+    fn history_cleared_during_the_load_stays_cleared() {
+        let mut store = Store::new();
+        add(&mut store, arrived(1, "gone", wall()), 0);
+        store.clear_all();
+        add(&mut store, arrived(2, "after", wall()), 0);
+
+        store.restore(vec![(1, saved("old", wall()))], wall(), 100);
+
+        assert_eq!(apps(&store), vec!["after"]);
+        let changes = store.take_changes();
+        assert_eq!(changes[0], Change::Clear, "the unread rows go too");
+        assert_eq!(changes.len(), 2, "then the later arrival: {changes:?}");
+    }
+
+    #[test]
+    fn a_cap_of_zero_deletes_what_is_stored_before_and_after_the_load() {
+        let mut store = Store::new();
+        store.trim_history(0);
+        assert_eq!(store.take_changes(), [Change::Clear]);
+        // The cap goes up again before the load is done.
+        store.restore(vec![(1, saved("old", wall()))], wall(), 100);
+        assert!(store.history().is_empty());
+
+        let mut store = restored_store();
+        store.trim_history(0);
+        assert_eq!(store.take_changes(), [Change::Clear]);
+        store.trim_history(0);
+        assert!(store.take_changes().is_empty(), "nothing is left to delete");
+    }
+
+    #[test]
+    fn with_a_cap_of_zero_no_text_is_sent_to_the_database() {
+        let mut store = Store::new();
+        store.trim_history(0);
+        store.take_changes();
+        let none = Limits {
+            history_cap: 0,
+            ..limits()
+        };
+        store.notify(notification(1, "a"), 0, false, Instant::now(), &none);
+
+        assert_eq!(store.take_changes(), []);
+    }
+
+    #[test]
+    fn a_bus_id_never_names_a_restored_entry() {
+        let mut store = restored_store();
+        store.take_changes();
+
+        // 0 is what a restored entry carries, 1 and 2 are its row ids.
+        for id in 0..=2 {
+            assert!(!store.dismiss_notification(id));
+            add(&mut store, arrived(id, "new", wall()), id);
+        }
+
+        assert_eq!(apps(&store), vec!["old-a", "old-b", "new", "new", "new"]);
+        assert!(store.dismiss_notification(1));
+        assert_eq!(apps(&store), vec!["old-a", "old-b", "new", "new"]);
+    }
+
+    #[test]
+    fn removing_a_restored_entry_owes_no_close_signal() {
+        let mut store = restored_store();
+        let shown = arrived(1, "new", wall());
+        store.notify(shown, 0, false, Instant::now(), &limits());
+        store.take_changes();
+
+        assert!(store.dismiss_entry(EntryKey::Restored(1)).is_empty());
+        assert_eq!(apps(&store), vec!["old-b", "new"]);
+        assert_eq!(store.toasts().len(), 1, "a new toast is not its toast");
+        assert_eq!(
+            store.take_changes(),
+            [Change::Remove(vec![EntryKey::Restored(1)])]
+        );
+
+        assert_eq!(store.clear_all(), vec![1], "only the new one is reported");
+        assert_eq!(store.take_changes(), [Change::Clear]);
+    }
+
+    // ------------------------------------------------------------------
+    // What the database is told
+    // ------------------------------------------------------------------
+
+    const FIRST: EntryKey = EntryKey::New(1);
+    const SECOND: EntryKey = EntryKey::New(2);
+
+    #[test]
+    fn new_replaced_and_dismissed_entries_are_reported() {
+        let mut store = Store::new();
+        add(&mut store, arrived(5, "a", wall()), 0);
+        let mut update = arrived(5, "a", wall());
+        update.body = "Updated".to_string();
+        add(&mut store, update, 5);
+        store.dismiss_notification(5);
+        store.dismiss_notification(5);
+
+        let first = SavedNotification {
+            urgency: Urgency::Normal,
+            ..saved("a", wall())
+        };
+        let updated = SavedNotification {
+            body: "Updated".to_string(),
+            ..first.clone()
+        };
+        assert_eq!(
+            store.take_changes(),
+            [
+                Change::Save(FIRST, first),
+                Change::Save(FIRST, updated),
+                Change::Remove(vec![FIRST]),
+            ]
+        );
+    }
+
+    #[test]
+    fn entries_dropped_by_a_limit_are_reported() {
+        let mut store = Store::new();
+        add(&mut store, arrived(1, "a", wall()), 0);
+        let later = wall() + HISTORY_MAX_AGE + Duration::from_secs(1);
+        add(&mut store, arrived(2, "b", later), 0);
+        assert!(store.take_changes().contains(&Change::Remove(vec![FIRST])));
+
+        add(&mut store, arrived(3, "c", later), 0);
+        store.take_changes();
+        store.trim_history(1);
+        assert_eq!(store.take_changes(), [Change::Remove(vec![SECOND])]);
+    }
+
+    #[test]
+    fn a_transient_entry_is_shown_but_never_saved() {
+        let mut store = Store::new();
+        let transient = |id| Notification {
+            transient: true,
+            ..arrived(id, "volume", wall())
+        };
+        add(&mut store, transient(1), 0);
+        add(&mut store, transient(1), 1);
+        assert_eq!(store.history().len(), 1);
+        store.dismiss_notification(1);
+        assert_eq!(store.take_changes(), []);
+
+        // It takes the place of a saved one, which then has to go from disk.
+        add(&mut store, arrived(2, "volume", wall()), 0);
+        store.take_changes();
+        add(&mut store, transient(2), 2);
+        assert_eq!(store.history().len(), 1);
+        assert_eq!(store.take_changes(), [Change::Remove(vec![SECOND])]);
+
+        // And back.
+        add(&mut store, arrived(2, "volume", wall()), 2);
+        assert!(matches!(
+            store.take_changes()[..],
+            [Change::Save(SECOND, _)]
+        ));
+    }
+
+    #[test]
+    fn clearing_drops_text_that_was_still_waiting_to_be_saved() {
+        let mut store = Store::new();
+        add(&mut store, arrived(1, "a", wall()), 0);
+        store.clear_all();
+        assert_eq!(store.take_changes(), [Change::Clear]);
+        // An explicit clear always goes to the database, also when history
+        // looks empty: an earlier delete may have failed.
+        store.clear_all();
+        assert_eq!(store.take_changes(), [Change::Clear]);
     }
 }

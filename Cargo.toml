@@ -141,8 +141,17 @@ libmidgard = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidgard-
 # Alternative: keep our own file and our own watcher, which leaves every app
 # with a different place and different rules for a broken edit. The tag must
 # be the same as `libmidgard`'s, so that Cargo builds one `midgard-theme`.
+#
+# `state` added — 2026-12-25, for history on disk (`src/history.rs`): one
+# SQLite database per app, with upgrades, file modes and damaged files handled
+# by the library. Alternatives: `rusqlite` directly (the same dependency, and
+# all of that written here again), or a JSON file (a full rewrite for each
+# notification, and nothing overwrites deleted text). SQLite is compiled from
+# source, so a build needs a C compiler. Use the `rusqlite` it exports; Cargo
+# allows only one.
 midgard-config = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidgard-v2.4.0", version = "2.4.0", features = [
     "watch",
+    "state",
 ] }
 # D-Bus. `default-features = false` drops zbus's default `async-io` runtime;
 # `tokio` makes it share the one runtime this crate ever spins up — iced's
