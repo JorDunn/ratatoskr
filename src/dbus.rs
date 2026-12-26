@@ -619,10 +619,10 @@ impl ControlService {
         self.forward(DaemonEvent::Dismiss { id }, "Dismiss");
     }
 
-    /// History length — the same list the notification centre shows,
-    /// capped at the `history-cap` setting. See README.md's
-    /// frozen-contract section for why this and not the live toast-stack
-    /// count is what the panel badge reflects.
+    /// History length — the same list the notification centre shows, with
+    /// the entries restored from earlier runs, capped at the `history-cap`
+    /// setting. See README.md's frozen-contract section for why this and not
+    /// the live toast-stack count is what the panel badge reflects.
     #[zbus(property)]
     fn notification_count(&self) -> u32 {
         read_control_state(&self.state).notification_count

@@ -26,6 +26,9 @@ DND but NOT recording auto-DND (never burn a toast into a screencast; it
 still lands in history). Post-v0.1 roadmap (do not build now): per-app
 config rules, `saola-notifyctl` CLI, inline reply, media footer, sounds.
 
+**Note, 2026-12-25:** history is no longer in memory only; it is kept on disk
+(JorDunn/ratatoskr#18). README.md, "What is stored", has the rules.
+
 ## Architecture (binding — every stage conforms to this)
 
 - **One binary, one process**: `iced_layershell::build_pattern::daemon`

@@ -39,6 +39,7 @@
 
 mod config;
 mod dbus;
+mod history;
 mod modules;
 mod store;
 
@@ -49,7 +50,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
-use iced::futures::channel::mpsc;
+use iced::futures::channel::{mpsc, oneshot};
 use iced::futures::{SinkExt, Stream, StreamExt};
 use iced::widget::Space;
 use iced::{Element, Subscription, Task, window};
@@ -131,7 +132,7 @@ fn run_daemon() -> ExitCode {
     }
 
     let result = daemon(
-        move || Daemon::boot(theme.clone(), config_file.clone()),
+        move || Daemon::boot(theme.clone(), config_file.clone(), history::Place::User),
         // The app-wide layer-shell namespace, not the program's name. The
         // Midgard naming rule has not settled namespaces yet, so this and the
         // two per-surface ones below keep their old form on purpose.
@@ -387,6 +388,12 @@ struct Daemon {
     limits: store::Limits,
     /// The notification model: toast stack, capped history, collapsed groups.
     store: store::Store,
+    /// Where the saved history is.
+    history_place: history::Place,
+    /// The thread that keeps history on disk. `None` until `BusReady`: a
+    /// second instance exits without that message, so it never opens the
+    /// database.
+    history: Option<history::History>,
     /// The toast surface's own view state (which card the pointer is in).
     toasts: modules::toast::Toasts,
     /// The notification centre's own view state — whether it is open, and
@@ -446,7 +453,11 @@ struct Daemon {
 
 impl Daemon {
     /// The boot closure: resolve limits, map **nothing**.
-    fn boot(theme: Arc<Theme>, config_file: config::ConfigFile) -> (Self, Task<Message>) {
+    fn boot(
+        theme: Arc<Theme>,
+        config_file: config::ConfigFile,
+        history_place: history::Place,
+    ) -> (Self, Task<Message>) {
         let config = config_file.settings().config;
         let config_warnings = config_file.settings().warnings.clone();
         tracing::info!(
@@ -457,6 +468,10 @@ impl Daemon {
         );
 
         let limits = limits_from(&theme, &config);
+        let mut store = store::Store::new();
+        // `history-cap = 0` also deletes what earlier runs saved. Any other
+        // cap is applied when those entries have loaded.
+        store.trim_history(config.history_cap);
         let daemon = Self {
             dnd_manual: config.dnd_default,
             theme,
@@ -464,7 +479,9 @@ impl Daemon {
             config_warnings,
             config_file,
             limits,
-            store: store::Store::new(),
+            store,
+            history_place,
+            history: None,
             toasts: modules::toast::Toasts::default(),
             centre: modules::centre::Centre::default(),
             windows: HashMap::new(),
@@ -483,6 +500,12 @@ impl Daemon {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.handle(message);
+        self.save_history();
+        task
+    }
+
+    fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Shutdown(reason) => {
                 reason.log();
@@ -504,8 +527,21 @@ impl Daemon {
                 // state already is at this point (e.g. `dnd-default`)
                 // — the first `get-property` a
                 // caller makes must not see stale zeroes.
-                self.sync_control_state()
+                let sync = self.sync_control_state();
+                // This message means that the control name is ours, so this is
+                // the only process that uses the database.
+                let load = match self.open_history() {
+                    // An error means that there is no usable database. The
+                    // thread has logged why.
+                    Some(rows) => Task::perform(rows, |rows| {
+                        Message::HistoryLoaded(rows.unwrap_or_default())
+                    }),
+                    None => Task::none(),
+                };
+                Task::batch([sync, load])
             }
+
+            Message::HistoryLoaded(rows) => self.on_history_loaded(rows),
 
             Message::Notify(request) => self.on_notify(request),
 
@@ -549,17 +585,19 @@ impl Daemon {
             // not a toast-only dismissal (`dismiss_toast` is that).
             Message::DismissAll => {
                 let ids = self.store.clear_all();
-                if ids.is_empty() {
+                // No ids does not mean that nothing changed: entries from
+                // earlier runs go too, and are owed no signal.
+                let emit = if ids.is_empty() {
                     Task::none()
                 } else {
-                    let emit = self.emit_closed(&ids, store::CloseReason::UserDismissed);
-                    Task::batch([
-                        emit,
-                        self.sync_toast_surface(),
-                        self.sync_centre_surface(),
-                        self.sync_control_state(),
-                    ])
-                }
+                    self.emit_closed(&ids, store::CloseReason::UserDismissed)
+                };
+                Task::batch([
+                    emit,
+                    self.sync_toast_surface(),
+                    self.sync_centre_surface(),
+                    self.sync_control_state(),
+                ])
             }
 
             Message::SetDnd(manual) => {
@@ -689,6 +727,39 @@ impl Daemon {
             // reason.
             _ => Task::none(),
         }
+    }
+
+    /// Starts the history thread. The receiver gets what earlier runs saved.
+    /// `None` if the thread is already there.
+    fn open_history(&mut self) -> Option<oneshot::Receiver<store::SavedRows>> {
+        if self.history.is_some() {
+            return None;
+        }
+        let (history, rows) = history::History::start(self.history_place.clone());
+        self.history = Some(history);
+        Some(rows)
+    }
+
+    /// Passes on what the last message changed in history. In one place, after
+    /// every message, so that no path can forget it. Before the thread runs,
+    /// the store keeps the changes.
+    fn save_history(&mut self) {
+        if let Some(history) = &self.history {
+            for change in self.store.take_changes() {
+                history.send(change);
+            }
+        }
+    }
+
+    /// The entries of earlier runs have been read from disk.
+    fn on_history_loaded(&mut self, rows: store::SavedRows) -> Task<Message> {
+        self.store
+            .restore(rows, SystemTime::now(), self.limits.history_cap);
+        tracing::info!(
+            entries = self.store.history().len(),
+            "ratatoskr: history loaded"
+        );
+        Task::batch([self.sync_centre_surface(), self.sync_control_state()])
     }
 
     /// The `[notifications]` table changed while the daemon runs.
@@ -902,10 +973,11 @@ impl Daemon {
         // Both surfaces. A push always lands in history — even one
         // suppressed by do-not-disturb, which touches the toast stack not at
         // all — so an open centre has just grown a row and needs to be
-        // respawned a card taller. This is the one path that changes the
-        // centre's height without the user touching the centre. It is also
-        // the one path `NotificationCount` (history length) grows from —
-        // `sync_control_state` picks that up here, and (via
+        // respawned a card taller. A changed setting, a changed theme and
+        // the end of the history load can also change the centre's height
+        // without the user touching it; each of those syncs it too.
+        // `NotificationCount` (history length) grows only here and when
+        // history has loaded. `sync_control_state` picks that up, and (via
         // `on_capture_bridge` calling `set_recording` before a capture-native
         // toast reaches this function) any `DndActive` change that happened
         // in the same event is folded into the same emission.
@@ -1410,6 +1482,9 @@ enum Message {
     /// that position; carries the surface's id and its configured height in
     /// logical pixels. See [`CentreClamp`].
     SurfaceSized(window::Id, u32),
+    /// The history thread has read what earlier runs saved. Empty if there is
+    /// no usable database.
+    HistoryLoaded(store::SavedRows),
     /// The theme watcher reported a new theme, or refused one.
     Appearance(AppearanceEvent),
     /// The `[notifications]` table of `config.toml` changed, or the file has a
@@ -1673,8 +1748,11 @@ fn dbus_worker_stream() -> impl Stream<Item = Message> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
     use std::sync::Mutex;
     use std::time::Duration;
+
+    use iced::futures::executor::block_on;
 
     use midgard::theme::{INDEX_TOML, Mode, ResolveOptions, ThemeFile};
 
@@ -1775,12 +1853,20 @@ mod tests {
 
     /// A daemon on the default theme and settings. Both are passed in so no
     /// test reads the user's `theme.toml` or `config.toml`, or asks the
-    /// settings portal.
+    /// settings portal. Its state folder cannot exist, so no test opens the
+    /// user's history.
     fn boot_test_daemon() -> (Daemon, Task<Message>) {
-        let nowhere = std::path::Path::new("/nonexistent/ratatoskr-test");
+        boot_with("/nonexistent/ratatoskr-test", "/dev/null/ratatoskr-test")
+    }
+
+    fn boot_with(
+        config: impl AsRef<std::path::Path>,
+        state: impl Into<PathBuf>,
+    ) -> (Daemon, Task<Message>) {
         Daemon::boot(
             Arc::new(Theme::default()),
-            config::ConfigFile::open(Some(nowhere)),
+            config::ConfigFile::open(Some(config.as_ref())),
+            history::Place::Folder(state.into()),
         )
     }
 
@@ -2103,7 +2189,7 @@ mod tests {
             let empty = modules::centre::centre_height(&theme, &[]);
             let _ = daemon.on_notify(notify_request(1, "slack"));
 
-            let card = modules::toast::card_height(&theme, &daemon.store.history()[0]);
+            let card = modules::toast::card_height(&theme, &daemon.store.history()[0].notification);
             let groups = modules::centre::group_history(&daemon.store);
             let centre = modules::centre::centre_height(&theme, &groups);
             let floor = SIZES.popover_padding * 2.0 + SIZES.icon_tile + SIZES.life_rule;
@@ -2233,7 +2319,7 @@ mod tests {
         let _ = daemon.update(settings_with_cap(1, &[]));
 
         assert_eq!(daemon.store.history().len(), 1);
-        assert_eq!(daemon.store.history()[0].id, 3);
+        assert_eq!(daemon.store.history()[0].notification.id, 3);
         assert_eq!(daemon.control_state_snapshot().notification_count, 1);
         assert_ne!(centre_mode(&daemon), three_rows);
     }
@@ -2251,8 +2337,192 @@ mod tests {
         assert_eq!(centre_mode(&daemon), empty);
     }
 
+    // ------------------------------------------------------------------
+    // History on disk
+    // ------------------------------------------------------------------
+
+    /// A temporary folder with the state and the settings of one user, who
+    /// starts the daemon several times.
+    struct Home(PathBuf);
+
+    impl Home {
+        fn new(name: &str) -> Self {
+            let name = format!("ratatoskr-{name}-{}", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).expect("a temporary folder");
+            Self(path)
+        }
+
+        fn boot(&self) -> Daemon {
+            boot_with(&self.0, self.0.join("state")).0
+        }
+
+        /// A daemon that owns its bus name and has loaded history.
+        fn start(&self) -> Daemon {
+            let mut daemon = self.boot();
+            let rows = daemon.open_history().expect("the first open");
+            let rows = block_on(rows).expect("a usable database");
+            let _ = daemon.update(Message::HistoryLoaded(rows));
+            daemon
+        }
+    }
+
+    impl Drop for Home {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn stop(mut daemon: Daemon) {
+        daemon.history.take().expect("an open history").finish();
+    }
+
+    fn notify(daemon: &mut Daemon, id: u32, app_name: &str) {
+        let _ = daemon.update(Message::Notify(notify_request(id, app_name)));
+    }
+
+    fn apps(daemon: &Daemon) -> Vec<&str> {
+        let history = daemon.store.history().iter();
+        history
+            .map(|entry| entry.notification.app_name.as_str())
+            .collect()
+    }
+
+    fn count(daemon: &Daemon) -> u32 {
+        daemon.control_state_snapshot().notification_count
+    }
+
+    #[test]
+    fn history_is_still_there_after_a_restart() {
+        let home = Home::new("restart");
+        let mut daemon = home.start();
+        notify(&mut daemon, 1, "mail");
+        notify(&mut daemon, 2, "chat");
+        let mut transient = notify_request(3, "volume");
+        transient.transient = true;
+        let _ = daemon.update(Message::Notify(transient));
+        assert_eq!(count(&daemon), 3);
+        stop(daemon);
+
+        let mut daemon = home.boot();
+        daemon.centre_clamp = CentreClamp::Measured(4000);
+        let _ = daemon.update(Message::OpenCentre);
+        let empty = centre_mode(&daemon);
+        let rows = daemon.open_history().expect("the first open");
+        notify(&mut daemon, 1, "new");
+        let one_row = centre_mode(&daemon);
+        assert_ne!(one_row, empty);
+        let _ = daemon.update(Message::HistoryLoaded(block_on(rows).expect("rows")));
+
+        assert_eq!(apps(&daemon), ["mail", "chat", "new"]);
+        assert_eq!(count(&daemon), 3);
+        assert_eq!(daemon.store.toasts().len(), 1);
+        assert_ne!(centre_mode(&daemon), one_row);
+
+        // The bus id 1 is the new one's only.
+        let _ = daemon.update(Message::Dismiss(1));
+        assert_eq!(apps(&daemon), ["mail", "chat"]);
+        stop(daemon);
+        assert_eq!(apps(&home.start()), ["mail", "chat"]);
+    }
+
+    #[test]
+    fn a_second_instance_never_touches_the_database() {
+        let home = Home::new("second-instance");
+        let mut daemon = home.boot();
+        notify(&mut daemon, 1, "early");
+        let _ = daemon.update(Message::Shutdown(ShutdownReason::AlreadySecondInstance));
+        assert!(!home.0.join("state").exists());
+
+        // The one that does own the name saves what came in before that.
+        let _ = daemon.open_history();
+        let _ = daemon.update(Message::SetDnd(false));
+        stop(daemon);
+        assert_eq!(apps(&home.start()), ["early"]);
+    }
+
+    #[test]
+    fn every_way_to_clear_history_reaches_the_disk() {
+        let clears = [
+            Message::DismissAll,
+            Message::Centre(modules::centre::Message::ClearAll),
+            settings_with_cap(0, &[]),
+        ];
+        for clear in clears {
+            let home = Home::new("clear");
+            let mut daemon = home.start();
+            notify(&mut daemon, 1, "mail");
+            stop(daemon);
+
+            // Only a restored entry is there now.
+            let mut daemon = home.start();
+            daemon.centre_clamp = CentreClamp::Measured(4000);
+            let _ = daemon.update(Message::OpenCentre);
+            let one_row = centre_mode(&daemon);
+            let log = warnings_logged_by(|| {
+                let _ = daemon.update(clear.clone());
+            });
+            assert_eq!(log, "", "no close signal is tried: {clear:?}");
+            assert_eq!(count(&daemon), 0, "{clear:?}");
+            assert_ne!(centre_mode(&daemon), one_row, "{clear:?}");
+            stop(daemon);
+            assert_eq!(count(&home.start()), 0, "{clear:?}");
+        }
+    }
+
+    #[test]
+    fn a_restored_row_can_be_dismissed_in_the_centre() {
+        let home = Home::new("dismiss-row");
+        let mut daemon = home.start();
+        notify(&mut daemon, 1, "mail");
+        notify(&mut daemon, 2, "chat");
+        stop(daemon);
+
+        let mut daemon = home.start();
+        let key = daemon.store.history()[0].key;
+        let log = warnings_logged_by(|| {
+            let dismiss = modules::centre::Message::Dismiss(key);
+            let _ = daemon.update(Message::Centre(dismiss));
+        });
+        assert_eq!(log, "", "no close signal is tried");
+        assert_eq!(apps(&daemon), ["chat"]);
+        stop(daemon);
+        assert_eq!(apps(&home.start()), ["chat"]);
+    }
+
+    #[test]
+    fn a_cap_of_zero_at_start_up_deletes_what_is_stored() {
+        let home = Home::new("cap-zero");
+        let mut daemon = home.start();
+        notify(&mut daemon, 1, "mail");
+        stop(daemon);
+
+        let config = home.0.join("config.toml");
+        std::fs::write(&config, "[notifications]\nhistory-cap = 0\n").expect("a file");
+        let mut daemon = home.start();
+        assert_eq!(count(&daemon), 0);
+        notify(&mut daemon, 1, "chat");
+        stop(daemon);
+
+        std::fs::remove_file(&config).expect("the file is there");
+        assert_eq!(count(&home.start()), 0);
+    }
+
+    #[test]
+    fn without_a_database_history_stays_in_memory() {
+        let mut daemon = boot_daemon();
+        let rows = daemon.open_history().expect("the first open");
+        assert!(block_on(rows).is_err());
+        let _ = daemon.update(Message::HistoryLoaded(Vec::new()));
+
+        notify(&mut daemon, 1, "mail");
+        assert_eq!(count(&daemon), 1);
+        assert!(daemon.store.take_changes().is_empty(), "nothing piles up");
+    }
+
     /// Everything logged at WARN or above while `run` runs on this thread.
-    fn warnings_logged_by(run: impl FnOnce()) -> String {
+    pub(crate) fn warnings_logged_by(run: impl FnOnce()) -> String {
         #[derive(Clone, Default)]
         struct Log(Arc<Mutex<Vec<u8>>>);
 

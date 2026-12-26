@@ -57,7 +57,7 @@ use serde::{Deserialize, Deserializer};
 use toml::Table;
 
 /// The default `history-cap` — the maximum number of notifications kept in
-/// the in-memory history.
+/// history, on disk too.
 pub const DEFAULT_HISTORY_CAP: usize = 100;
 
 /// The highest `history-cap` the daemon accepts.
@@ -73,7 +73,7 @@ pub struct NotificationsConfig {
     /// the start-up value: it is toggled at runtime from the notification
     /// centre or `SetDnd`, and an edit of the file does not change it.
     pub dnd_default: bool,
-    /// `history-cap` — the in-memory history's maximum entry count, at most
+    /// `history-cap` — history's maximum entry count, on disk too, at most
     /// [`MAX_HISTORY_CAP`]. Oldest entries drop first.
     pub history_cap: usize,
     /// `critical-bypasses-dnd` — whether a critical notification shows as a

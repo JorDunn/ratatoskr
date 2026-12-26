@@ -38,12 +38,19 @@ Each removal through `Dismiss` or `DismissAll` sends one
 the values `(id, 2)`, for that removed notification. The value `2`
 shows that an operator asked for the removal by hand.
 
+A notification restored from an earlier run of the daemon has no id on the
+bus. `Dismiss` cannot name it. `DismissAll` removes it and sends no signal
+for it.
+
 **Properties**
 
 - `NotificationCount: u` — The count of notifications in history at
   this time. History holds at most `history-cap` notifications (see
   "Configuring" in README.md). This count does not go above
-  `history-cap`.
+  `history-cap`. It includes notifications restored from earlier runs of
+  the daemon, so it can go up soon after start-up with no new
+  notification. It can also go down with no dismissal: when notifications
+  older than 30 days are dropped, or when a lower `history-cap` is saved.
 - `DndActive: b` — This value is `true` when do-not-disturb applies at
   this time, from `DndManual`, or from a saola-capture recording under
   way.

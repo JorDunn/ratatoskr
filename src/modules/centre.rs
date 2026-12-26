@@ -49,7 +49,7 @@ use midgard::theme::schema::Case;
 use midgard::{Chrome, Theme};
 
 use crate::modules::toast;
-use crate::store::{Notification, Store, invoke_action_policy};
+use crate::store::{EntryKey, HistoryEntry, Store, invoke_action_policy};
 
 // ---------------------------------------------------------------------
 // The view model: history, grouped by application.
@@ -68,7 +68,7 @@ pub struct Group<'a> {
     /// same answer without either of them touching the store again.
     pub collapsed: bool,
     /// Newest first.
-    pub notifications: Vec<&'a Notification>,
+    pub entries: Vec<&'a HistoryEntry>,
 }
 
 /// Groups the store's flat history by `app_name`, **at view time** — the
@@ -81,17 +81,15 @@ pub struct Group<'a> {
 pub fn group_history(store: &Store) -> Vec<Group<'_>> {
     let mut groups: Vec<Group<'_>> = Vec::new();
 
-    for notification in store.history().iter().rev() {
-        if let Some(group) = groups
-            .iter_mut()
-            .find(|group| group.app_name == notification.app_name)
-        {
-            group.notifications.push(notification);
+    for entry in store.history().iter().rev() {
+        let app_name = &entry.notification.app_name;
+        if let Some(group) = groups.iter_mut().find(|group| group.app_name == app_name) {
+            group.entries.push(entry);
         } else {
             groups.push(Group {
-                app_name: &notification.app_name,
-                collapsed: store.is_collapsed(&notification.app_name),
-                notifications: vec![notification],
+                app_name,
+                collapsed: store.is_collapsed(app_name),
+                entries: vec![entry],
             });
         }
     }
@@ -118,10 +116,11 @@ pub fn group_height(theme: &Theme, group: &Group<'_>) -> f32 {
         return header;
     }
     let cards: f32 = group
-        .notifications
+        .entries
         .iter()
-        .map(|notification| {
-            theme.sizes.notification_centre_card_gap + toast::card_height(theme, notification)
+        .map(|entry| {
+            theme.sizes.notification_centre_card_gap
+                + toast::card_height(theme, &entry.notification)
         })
         .sum();
     header + cards
@@ -198,8 +197,9 @@ pub fn surface_height(theme: &Theme, groups: &[Group<'_>], max_height: Option<u3
 pub enum Message {
     /// A group header was clicked — collapse or expand that application.
     ToggleGroup(String),
-    /// A history row was clicked outside any action pill: dismiss it.
-    Dismiss(u32),
+    /// A history row was clicked outside any action pill: dismiss it. Named by
+    /// key, because a row restored from disk has no bus id.
+    Dismiss(EntryKey),
     /// The clear-all row was clicked.
     ClearAll,
     /// The do-not-disturb toggle moved. Manual DND only — the recording
@@ -236,7 +236,8 @@ pub enum Action {
     Close,
     /// These notifications were dismissed from the centre. `main.rs` emits
     /// `NotificationClosed(id, 2)` for each — these are always
-    /// user-dismissals. Never empty.
+    /// user-dismissals. Never empty: when only entries restored from disk
+    /// went, no signal is owed and the answer is [`Action::None`].
     Closed(Vec<u32>),
     /// An action pill inside a history card was clicked. `main.rs` always
     /// emits `ActionInvoked(id, key)`; `closed` is
@@ -308,22 +309,9 @@ impl Centre {
                 Action::None
             }
 
-            Message::Dismiss(id) => {
-                if store.dismiss_notification(id) {
-                    Action::Closed(vec![id])
-                } else {
-                    Action::None
-                }
-            }
+            Message::Dismiss(key) => closed(store.dismiss_entry(key)),
 
-            Message::ClearAll => {
-                let ids = store.clear_all();
-                if ids.is_empty() {
-                    Action::None
-                } else {
-                    Action::Closed(ids)
-                }
-            }
+            Message::ClearAll => closed(store.clear_all()),
 
             Message::SetDnd(manual) => Action::Dnd(manual),
 
@@ -337,6 +325,9 @@ impl Centre {
                 let Some(resident) = store
                     .history()
                     .iter()
+                    // A restored entry has no pills, and an id cannot name it.
+                    .filter(|entry| entry.bus_id().is_some())
+                    .map(|entry| &entry.notification)
                     .chain(store.toasts().iter().map(|toast| &toast.notification))
                     .find(|notification| notification.id == id)
                     .map(|notification| notification.resident)
@@ -471,6 +462,16 @@ impl Centre {
     }
 }
 
+/// The answer to a dismissal: the bus ids that are owed a
+/// `NotificationClosed`, if any.
+fn closed(ids: Vec<u32>) -> Action {
+    if ids.is_empty() {
+        Action::None
+    } else {
+        Action::Closed(ids)
+    }
+}
+
 /// The title row: §8's section label on the left, the do-not-disturb toggle
 /// on the right, in a [`midgard::widget::bar_row_container`], which is
 /// `sizes.hit_target_bar` tall ([`centre_height`] budgets the same token).
@@ -513,15 +514,15 @@ fn group_block<'a>(theme: &Theme, group: &Group<'a>) -> Element<'a, Message> {
         theme,
         Chrome::Shell,
         group.app_name,
-        group.notifications.len(),
+        group.entries.len(),
         group.collapsed,
         Some(Message::ToggleGroup(group.app_name.to_string())),
     )]
     .spacing(theme.sizes.notification_centre_card_gap);
 
     if !group.collapsed {
-        for notification in &group.notifications {
-            block = block.push(history_card(theme, notification));
+        for entry in &group.entries {
+            block = block.push(history_card(theme, entry));
         }
     }
 
@@ -545,10 +546,9 @@ fn group_block<'a>(theme: &Theme, group: &Group<'a>) -> Element<'a, Message> {
 /// captures its click first and this `on_press` never fires for it (iced
 /// 0.14's `mouse_area` updates its child before its own press handling —
 /// verified against the widget's source in Stage 6).
-fn history_card<'a>(theme: &Theme, notification: &'a Notification) -> Element<'a, Message> {
-    let id = notification.id;
-    mouse_area(toast::card_view(theme, notification, 1.0, None).map(Message::Card))
-        .on_press(Message::Dismiss(id))
+fn history_card<'a>(theme: &Theme, entry: &'a HistoryEntry) -> Element<'a, Message> {
+    mouse_area(toast::card_view(theme, &entry.notification, 1.0, None).map(Message::Card))
+        .on_press(Message::Dismiss(entry.key))
         .into()
 }
 
@@ -573,7 +573,7 @@ mod tests {
     use std::time::{Instant, SystemTime};
 
     use super::*;
-    use crate::store::{Action as StoreAction, Limits, Urgency};
+    use crate::store::{Action as StoreAction, Limits, Notification, Urgency};
 
     // ------------------------------------------------------------------
     // Test helpers
@@ -637,7 +637,7 @@ mod tests {
 
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].app_name, "slack");
-        assert_eq!(groups[0].notifications.len(), 3);
+        assert_eq!(groups[0].entries.len(), 3);
     }
 
     #[test]
@@ -652,9 +652,9 @@ mod tests {
         );
         assert_eq!(
             groups[0]
-                .notifications
+                .entries
                 .iter()
-                .map(|n| n.id)
+                .map(|n| n.notification.id)
                 .collect::<Vec<_>>(),
             vec![3, 1],
             "within a group the newest row is on top"
@@ -709,7 +709,7 @@ mod tests {
         let expected = empty_chrome
             + theme.sizes.notification_centre_row
             + theme.sizes.notification_centre_card_gap
-            + toast::card_height(&theme, groups[0].notifications[0])
+            + toast::card_height(&theme, &groups[0].entries[0].notification)
             + theme.sizes.notification_centre_group_gap
             + theme.sizes.hit_target_bar;
 
@@ -743,9 +743,12 @@ mod tests {
         let collapsed = centre_height(&theme, &group_history(&store));
 
         let cards: f32 = group_history(&store)[0]
-            .notifications
+            .entries
             .iter()
-            .map(|n| theme.sizes.notification_centre_card_gap + toast::card_height(&theme, n))
+            .map(|n| {
+                theme.sizes.notification_centre_card_gap
+                    + toast::card_height(&theme, &n.notification)
+            })
             .sum();
         assert_eq!(expanded - collapsed, cards);
         assert!(collapsed < expanded);
@@ -894,7 +897,7 @@ mod tests {
         let mut store = store_with(&[(1, "slack"), (2, "mail")]);
 
         assert_eq!(
-            centre.update(Message::Dismiss(1), &mut store, None),
+            centre.update(Message::Dismiss(EntryKey::New(1)), &mut store, None),
             Action::Closed(vec![1])
         );
         assert_eq!(store.history().len(), 1);
@@ -906,7 +909,7 @@ mod tests {
         let mut store = store_with(&[(1, "slack")]);
 
         assert_eq!(
-            centre.update(Message::Dismiss(99), &mut store, None),
+            centre.update(Message::Dismiss(EntryKey::New(99)), &mut store, None),
             Action::None,
             "no NotificationClosed is owed for an id the store never had"
         );
