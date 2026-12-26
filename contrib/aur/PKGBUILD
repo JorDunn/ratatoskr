@@ -35,7 +35,13 @@ provides=("saola-notifications=$pkgver")
 depends=('gcc-libs' 'glibc' 'libxkbcommon' 'wayland' 'vulkan-icd-loader')
 # git: the libmidgard dependency is a git dependency (pinned to a release
 # tag in Cargo.toml), so `cargo fetch` needs git available.
+# The C compiler that builds the bundled SQLite is gcc, from base-devel, which
+# makepkg always expects.
 makedepends=('cargo' 'git')
+# makepkg's default options add -flto=auto to CFLAGS. The SQLite objects then
+# hold only GCC's own intermediate code, which Rust's linker (rust-lld) cannot
+# read, and the link fails with undefined sqlite3_* symbols.
+options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')
 
