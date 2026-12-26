@@ -60,6 +60,9 @@ use toml::Table;
 /// the in-memory history.
 pub const DEFAULT_HISTORY_CAP: usize = 100;
 
+/// The highest `history-cap` the daemon accepts.
+pub const MAX_HISTORY_CAP: usize = 1000;
+
 /// The table in `config.toml` that belongs to this daemon.
 const TABLE: &str = "notifications";
 
@@ -70,8 +73,8 @@ pub struct NotificationsConfig {
     /// the start-up value: it is toggled at runtime from the notification
     /// centre or `SetDnd`, and an edit of the file does not change it.
     pub dnd_default: bool,
-    /// `history-cap` — the in-memory history's maximum entry count. Oldest
-    /// entries drop first.
+    /// `history-cap` — the in-memory history's maximum entry count, at most
+    /// [`MAX_HISTORY_CAP`]. Oldest entries drop first.
     pub history_cap: usize,
     /// `critical-bypasses-dnd` — whether a critical notification shows as a
     /// toast while manual do-not-disturb is on. Never applies to auto-DND
@@ -138,7 +141,9 @@ fn read_bool(table: &Table, name: &str, default: bool, warnings: &mut Vec<String
     })
 }
 
-/// `history-cap` as a non-negative integer, or the default with a warning.
+/// `history-cap` as a non-negative integer of at most [`MAX_HISTORY_CAP`].
+/// A higher number is reduced, and a bad value gives the default, each with a
+/// warning.
 fn read_history_cap(table: &Table, warnings: &mut Vec<String>) -> usize {
     let Some(value) = table.get("history-cap") else {
         return DEFAULT_HISTORY_CAP;
@@ -147,6 +152,14 @@ fn read_history_cap(table: &Table, warnings: &mut Vec<String>) -> usize {
         .as_integer()
         // `try_from` refuses a negative number.
         .and_then(|cap| usize::try_from(cap).ok())
+        .map(|cap| {
+            if cap > MAX_HISTORY_CAP {
+                warnings.push(format!(
+                    "history-cap {value} is above the limit — using {MAX_HISTORY_CAP}"
+                ));
+            }
+            cap.min(MAX_HISTORY_CAP)
+        })
         .unwrap_or_else(|| {
             warnings.push(format!(
                 "history-cap {value} is not a non-negative integer — \
@@ -183,6 +196,12 @@ impl ConfigFile {
         };
         let loaded = file.load(TABLE);
         Self { file, loaded }
+    }
+
+    /// The error from the first reading, for tests that need a real one.
+    #[cfg(test)]
+    pub(crate) fn load_error(&self) -> Option<&ConfigError> {
+        self.loaded.error.as_ref()
     }
 
     /// The settings found at start-up; the defaults when there was no file or
@@ -385,6 +404,29 @@ mod tests {
         let file = folder.load("[notifications]\nhistory-cap = 0\n");
         assert_eq!(file.settings().config.history_cap, 0);
         assert_eq!(file.startup_report(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_history_cap_of_a_thousand_is_accepted() {
+        let folder = Folder::new();
+        let file = folder.load("[notifications]\nhistory-cap = 1000\n");
+        assert_eq!(file.settings().config.history_cap, 1000);
+        assert_eq!(file.settings().warnings, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_history_cap_above_a_thousand_is_reduced_with_a_warning() {
+        for asked in [1001, i64::MAX] {
+            let folder = Folder::new();
+            let file = folder.load(&format!("[notifications]\nhistory-cap = {asked}\n"));
+            assert_eq!(file.settings().config.history_cap, 1000, "{asked}");
+            let [warning] = file.settings().warnings.as_slice() else {
+                panic!("one warning: {:?}", file.settings().warnings);
+            };
+            assert!(warning.contains("history-cap"), "{warning}");
+            assert!(warning.contains(&asked.to_string()), "{warning}");
+            assert!(warning.contains("1000"), "{warning}");
+        }
     }
 
     #[test]

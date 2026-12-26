@@ -53,7 +53,7 @@
 //! — that wiring is entirely Stage 5's job.
 
 use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use iced::widget::image;
 
@@ -107,6 +107,9 @@ pub struct Limits {
     pub history_cap: usize,
 }
 
+/// History holds nothing older than this.
+pub const HISTORY_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
 // ============================================================================
 // The data model
 // ============================================================================
@@ -154,7 +157,10 @@ pub struct Notification {
     pub expire_timeout: i32,
     pub transient: bool,
     pub resident: bool,
-    pub posted_at: Instant,
+    /// When the notification arrived, as wall-clock time. The caller passes
+    /// it in; the history's age limit ([`HISTORY_MAX_AGE`]) reads it. Toast
+    /// timing does not — that runs on [`Instant`].
+    pub posted_at: SystemTime,
 }
 
 /// The three reasons `NotificationClosed(id, reason)` can carry (freedesktop
@@ -935,13 +941,21 @@ impl Store {
         {
             toast.notification = notification.clone();
             toast.stopwatch.reset(now);
-            self.push_history(notification, limits.history_cap);
+            self.upsert_history(notification, 0, limits.history_cap);
             return NotifyEffect::SameAppReplacedToast;
         }
 
         self.push_toast(notification.clone(), limits.toast_max_stack, now);
-        self.push_history(notification, limits.history_cap);
+        self.upsert_history(notification, 0, limits.history_cap);
         NotifyEffect::NewToast
+    }
+
+    /// Drops the oldest history entries until at most `cap` are left; `0`
+    /// empties history. The toast stack is not touched. Also called when
+    /// `history-cap` changes while the daemon runs.
+    pub fn trim_history(&mut self, cap: usize) {
+        let excess = self.history.len().saturating_sub(cap);
+        self.history.drain(..excess);
     }
 
     /// Removes one toast by id (a click-dismiss or a `Dismiss(id)` control
@@ -1056,30 +1070,33 @@ impl Store {
         });
     }
 
-    /// Appends a new history entry, dropping the oldest first once already
-    /// at `cap`. `cap == 0` means history is disabled entirely.
-    fn push_history(&mut self, notification: Notification, cap: usize) {
-        if cap == 0 {
-            self.history.clear();
-            return;
-        }
-        self.history.push(notification);
-        while self.history.len() > cap {
-            self.history.remove(0);
-        }
-    }
-
-    /// History's half of the explicit-`replaces_id` rule: overwrite in
-    /// place if that id is still present in history, otherwise append as a
-    /// new entry (still respecting the cap).
+    /// The one place history grows. An explicit `replaces_id` that history
+    /// still holds is overwritten in place; anything else is appended.
+    ///
+    /// Then both limits apply. The arriving notification's own `posted_at`
+    /// is "now" for the age limit, so the store still reads no clock. There
+    /// is no timer: an old entry stays until the next call here.
     fn upsert_history(&mut self, notification: Notification, replaces_id: u32, cap: usize) {
-        if replaces_id != 0
-            && let Some(existing) = self.history.iter_mut().find(|n| n.id == replaces_id)
-        {
-            *existing = notification;
-            return;
+        let arrived = notification.posted_at;
+        let replaced = self
+            .history
+            .iter_mut()
+            .find(|n| replaces_id != 0 && n.id == replaces_id);
+        match replaced {
+            Some(existing) => *existing = notification,
+            None => self.history.push(notification),
         }
-        self.push_history(notification, cap);
+
+        // `retain`, not a cut from the front: an entry replaced in place
+        // carries a newer time than its neighbours. `duration_since` is an
+        // `Err` for an entry stamped after `arrived` (the clock moved
+        // backwards), and such an entry is kept.
+        self.history.retain(|n| {
+            arrived
+                .duration_since(n.posted_at)
+                .map_or(true, |age| age <= HISTORY_MAX_AGE)
+        });
+        self.trim_history(cap);
     }
 }
 
@@ -1104,7 +1121,7 @@ mod tests {
         }
     }
 
-    fn notification(id: u32, app_name: &str, now: Instant) -> Notification {
+    fn notification(id: u32, app_name: &str) -> Notification {
         Notification {
             id,
             app_name: app_name.to_string(),
@@ -1117,19 +1134,14 @@ mod tests {
             expire_timeout: -1,
             transient: false,
             resident: false,
-            posted_at: now,
+            posted_at: SystemTime::UNIX_EPOCH,
         }
     }
 
-    fn notification_with_urgency(
-        id: u32,
-        app_name: &str,
-        urgency: Urgency,
-        now: Instant,
-    ) -> Notification {
+    fn notification_with_urgency(id: u32, app_name: &str, urgency: Urgency) -> Notification {
         Notification {
             urgency,
-            ..notification(id, app_name, now)
+            ..notification(id, app_name)
         }
     }
 
@@ -1655,7 +1667,7 @@ mod tests {
 
     #[test]
     fn default_action_is_none_when_there_are_no_actions() {
-        let n = notification(1, "app", Instant::now());
+        let n = notification(1, "app");
         assert_eq!(default_action(&n), None);
     }
 
@@ -1663,7 +1675,7 @@ mod tests {
     fn default_action_is_none_when_only_non_default_actions_are_present() {
         let n = Notification {
             actions: vec![action("yes", "Yes"), action("no", "No")],
-            ..notification(1, "app", Instant::now())
+            ..notification(1, "app")
         };
         assert_eq!(default_action(&n), None);
     }
@@ -1672,14 +1684,14 @@ mod tests {
     fn default_action_finds_the_default_key_among_others() {
         let n = Notification {
             actions: vec![action("yes", "Yes"), action("default", "Open")],
-            ..notification(1, "app", Instant::now())
+            ..notification(1, "app")
         };
         assert_eq!(default_action(&n), Some(&action("default", "Open")));
     }
 
     #[test]
     fn action_pills_is_empty_when_there_are_no_actions() {
-        let n = notification(1, "app", Instant::now());
+        let n = notification(1, "app");
         assert_eq!(action_pills(&n).count(), 0);
     }
 
@@ -1691,7 +1703,7 @@ mod tests {
                 action("yes", "Yes"),
                 action("no", "No"),
             ],
-            ..notification(1, "app", Instant::now())
+            ..notification(1, "app")
         };
         let pills: Vec<&Action> = action_pills(&n).collect();
         assert_eq!(pills, vec![&action("yes", "Yes"), &action("no", "No")]);
@@ -1701,7 +1713,7 @@ mod tests {
     fn action_pills_preserves_notify_s_own_order() {
         let n = Notification {
             actions: vec![action("no", "No"), action("yes", "Yes")],
-            ..notification(1, "app", Instant::now())
+            ..notification(1, "app")
         };
         let pills: Vec<&Action> = action_pills(&n).collect();
         assert_eq!(pills, vec![&action("no", "No"), &action("yes", "Yes")]);
@@ -1896,7 +1908,7 @@ mod tests {
     fn fresh_notification_pushes_toast_and_history() {
         let now = Instant::now();
         let mut store = Store::new();
-        let effect = store.notify(notification(1, "app-a", now), 0, false, now, &limits());
+        let effect = store.notify(notification(1, "app-a"), 0, false, now, &limits());
         assert_eq!(effect, NotifyEffect::NewToast);
         assert_eq!(store.toasts().len(), 1);
         assert_eq!(store.history().len(), 1);
@@ -1908,10 +1920,10 @@ mod tests {
         let now = Instant::now();
         let mut store = Store::new();
         let limits = limits(); // toast_max_stack: 3
-        store.notify(notification(1, "app-a", now), 0, false, now, &limits);
-        store.notify(notification(2, "app-b", now), 0, false, now, &limits);
-        store.notify(notification(3, "app-c", now), 0, false, now, &limits);
-        store.notify(notification(4, "app-d", now), 0, false, now, &limits);
+        store.notify(notification(1, "app-a"), 0, false, now, &limits);
+        store.notify(notification(2, "app-b"), 0, false, now, &limits);
+        store.notify(notification(3, "app-c"), 0, false, now, &limits);
+        store.notify(notification(4, "app-d"), 0, false, now, &limits);
 
         let ids: Vec<u32> = store.toasts().iter().map(|t| t.notification.id).collect();
         assert_eq!(ids, vec![2, 3, 4], "oldest (id 1) should have been evicted");
@@ -1924,10 +1936,10 @@ mod tests {
         let now = Instant::now();
         let mut store = Store::new();
         let limits = limits();
-        store.notify(notification(1, "app-a", now), 0, false, now, &limits);
+        store.notify(notification(1, "app-a"), 0, false, now, &limits);
 
         let later = now + Duration::from_secs(3);
-        let mut replacement = notification(1, "app-a", later);
+        let mut replacement = notification(1, "app-a");
         replacement.summary = "Updated".to_string();
         let effect = store.notify(replacement, 1, false, later, &limits);
 
@@ -1952,13 +1964,13 @@ mod tests {
         let limits = limits();
         // id 1 was shown and already dismissed/expired — gone from toasts,
         // but still in history.
-        store.notify(notification(1, "app-a", now), 0, false, now, &limits);
+        store.notify(notification(1, "app-a"), 0, false, now, &limits);
         store.dismiss_toast(1);
         assert!(store.toasts().is_empty());
         assert_eq!(store.history().len(), 1);
 
         let later = now + Duration::from_secs(1);
-        let mut replacement = notification(1, "app-a", later);
+        let mut replacement = notification(1, "app-a");
         replacement.summary = "Second wind".to_string();
         let effect = store.notify(replacement, 1, false, later, &limits);
 
@@ -1979,10 +1991,10 @@ mod tests {
         let now = Instant::now();
         let mut store = Store::new();
         let limits = limits();
-        store.notify(notification(1, "slack", now), 0, false, now, &limits);
+        store.notify(notification(1, "slack"), 0, false, now, &limits);
 
         let later = now + Duration::from_secs(2);
-        let effect = store.notify(notification(2, "slack", later), 0, false, later, &limits);
+        let effect = store.notify(notification(2, "slack"), 0, false, later, &limits);
 
         assert_eq!(effect, NotifyEffect::SameAppReplacedToast);
         // Still exactly one toast on screen — the second replaced the first
@@ -2001,8 +2013,8 @@ mod tests {
         let now = Instant::now();
         let mut store = Store::new();
         let limits = limits();
-        store.notify(notification(1, "slack", now), 0, false, now, &limits);
-        let effect = store.notify(notification(2, "discord", now), 0, false, now, &limits);
+        store.notify(notification(1, "slack"), 0, false, now, &limits);
+        let effect = store.notify(notification(2, "discord"), 0, false, now, &limits);
 
         assert_eq!(effect, NotifyEffect::NewToast);
         assert_eq!(store.toasts().len(), 2);
@@ -2012,7 +2024,7 @@ mod tests {
     fn suppressed_notification_skips_toast_but_lands_in_history() {
         let now = Instant::now();
         let mut store = Store::new();
-        let effect = store.notify(notification(1, "app-a", now), 0, true, now, &limits());
+        let effect = store.notify(notification(1, "app-a"), 0, true, now, &limits());
 
         assert_eq!(effect, NotifyEffect::SuppressedByDnd);
         assert!(store.toasts().is_empty());
@@ -2024,11 +2036,11 @@ mod tests {
         let now = Instant::now();
         let mut store = Store::new();
         let limits = limits();
-        store.notify(notification(1, "app-a", now), 0, false, now, &limits);
+        store.notify(notification(1, "app-a"), 0, false, now, &limits);
         assert_eq!(store.toasts().len(), 1);
 
         let later = now + Duration::from_secs(1);
-        let mut replacement = notification(1, "app-a", later);
+        let mut replacement = notification(1, "app-a");
         replacement.summary = "Suppressed update".to_string();
         let effect = store.notify(replacement, 1, true, later, &limits);
 
@@ -2056,9 +2068,9 @@ mod tests {
             history_cap: 2,
             ..limits()
         };
-        store.notify(notification(1, "app-a", now), 0, false, now, &limits);
-        store.notify(notification(2, "app-b", now), 0, false, now, &limits);
-        store.notify(notification(3, "app-c", now), 0, false, now, &limits);
+        store.notify(notification(1, "app-a"), 0, false, now, &limits);
+        store.notify(notification(2, "app-b"), 0, false, now, &limits);
+        store.notify(notification(3, "app-c"), 0, false, now, &limits);
 
         let ids: Vec<u32> = store.history().iter().map(|n| n.id).collect();
         assert_eq!(
@@ -2076,8 +2088,171 @@ mod tests {
             history_cap: 0,
             ..limits()
         };
-        store.notify(notification(1, "app-a", now), 0, false, now, &limits);
+        store.notify(notification(1, "app-a"), 0, false, now, &limits);
         assert!(store.history().is_empty());
+    }
+
+    #[test]
+    fn a_history_of_a_thousand_keeps_exactly_a_thousand() {
+        let now = Instant::now();
+        let mut store = Store::new();
+        let limits = Limits {
+            history_cap: 1000,
+            ..limits()
+        };
+        for id in 1..=1000 {
+            store.notify(notification(id, "app-a"), 0, true, now, &limits);
+        }
+        assert_eq!(store.history().len(), 1000);
+        assert_eq!(store.history()[0].id, 1);
+
+        store.notify(notification(1001, "app-a"), 0, true, now, &limits);
+        assert_eq!(store.history().len(), 1000);
+        assert_eq!(store.history()[0].id, 2);
+    }
+
+    // ------------------------------------------------------------------
+    // History age
+    // ------------------------------------------------------------------
+
+    /// A wall-clock time well after the epoch, so tests can step back from it.
+    fn wall() -> SystemTime {
+        SystemTime::UNIX_EPOCH + HISTORY_MAX_AGE * 100
+    }
+
+    fn arrived(id: u32, app_name: &str, at: SystemTime) -> Notification {
+        Notification {
+            posted_at: at,
+            ..notification(id, app_name)
+        }
+    }
+
+    fn history_ids(store: &Store) -> Vec<u32> {
+        store.history().iter().map(|n| n.id).collect()
+    }
+
+    /// Adds `notification` to history without showing a toast.
+    fn add(store: &mut Store, notification: Notification, replaces_id: u32) {
+        store.notify(notification, replaces_id, true, Instant::now(), &limits());
+    }
+
+    #[test]
+    fn the_age_limit_is_thirty_days() {
+        assert_eq!(HISTORY_MAX_AGE, Duration::from_secs(30 * 86_400));
+    }
+
+    #[test]
+    fn an_entry_exactly_thirty_days_old_is_kept() {
+        let mut store = Store::new();
+        add(&mut store, arrived(1, "a", wall()), 0);
+        add(&mut store, arrived(2, "b", wall() + HISTORY_MAX_AGE), 0);
+
+        assert_eq!(history_ids(&store), vec![1, 2]);
+    }
+
+    #[test]
+    fn an_entry_just_over_thirty_days_old_is_dropped_by_the_next_notification() {
+        let later = wall() + HISTORY_MAX_AGE + Duration::from_nanos(100);
+        // Shown, suppressed and replacing notifications all count as added.
+        for (suppress, replaces_id) in [(false, 0), (true, 0), (false, 9), (true, 9)] {
+            let mut store = Store::new();
+            add(&mut store, arrived(1, "a", wall()), 0);
+            store.notify(
+                arrived(2, "b", later),
+                replaces_id,
+                suppress,
+                Instant::now(),
+                &limits(),
+            );
+
+            assert_eq!(
+                history_ids(&store),
+                vec![2],
+                "suppress = {suppress}, replaces_id = {replaces_id}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_toast_replaced_by_the_same_app_drops_old_entries_too() {
+        let mut store = Store::new();
+        let now = Instant::now();
+        store.notify(arrived(1, "a", wall()), 0, false, now, &limits());
+        let later = wall() + HISTORY_MAX_AGE + Duration::from_secs(1);
+        let effect = store.notify(arrived(2, "a", later), 0, false, now, &limits());
+
+        assert_eq!(effect, NotifyEffect::SameAppReplacedToast);
+        assert_eq!(history_ids(&store), vec![2]);
+    }
+
+    /// A replaced entry keeps its place in the list but takes the new arrival
+    /// time, so the old entries are not always at the front.
+    #[test]
+    fn an_old_entry_behind_a_replaced_one_is_still_dropped() {
+        let mut store = Store::new();
+        add(&mut store, arrived(1, "a", wall()), 0);
+        add(&mut store, arrived(2, "b", wall()), 0);
+        let day = Duration::from_secs(86_400);
+        add(&mut store, arrived(1, "a", wall() + day), 1);
+        add(
+            &mut store,
+            arrived(3, "c", wall() + HISTORY_MAX_AGE + day),
+            0,
+        );
+
+        assert_eq!(history_ids(&store), vec![1, 3]);
+    }
+
+    #[test]
+    fn updating_an_old_entry_keeps_it_in_place() {
+        let mut store = Store::new();
+        add(&mut store, arrived(1, "a", wall()), 0);
+        add(&mut store, arrived(2, "b", wall() + HISTORY_MAX_AGE), 0);
+        let later = wall() + HISTORY_MAX_AGE + Duration::from_secs(1);
+        add(&mut store, arrived(1, "a", later), 1);
+
+        assert_eq!(history_ids(&store), vec![1, 2]);
+        assert_eq!(store.history()[0].posted_at, later);
+    }
+
+    #[test]
+    fn a_clock_that_moved_backwards_drops_nothing() {
+        let mut store = Store::new();
+        add(&mut store, arrived(1, "a", wall()), 0);
+        add(&mut store, arrived(2, "b", wall() - HISTORY_MAX_AGE * 2), 0);
+
+        assert_eq!(history_ids(&store), vec![1, 2]);
+    }
+
+    // ------------------------------------------------------------------
+    // A cap lowered while the daemon runs
+    // ------------------------------------------------------------------
+
+    fn store_of_three() -> Store {
+        let mut store = Store::new();
+        for id in 1..=3 {
+            add(&mut store, arrived(id, "a", wall()), 0);
+        }
+        store
+    }
+
+    #[test]
+    fn trimming_to_a_smaller_cap_keeps_the_newest_entries() {
+        let mut store = store_of_three();
+        store.trim_history(3);
+        assert_eq!(history_ids(&store), vec![1, 2, 3]);
+        store.trim_history(2);
+        assert_eq!(history_ids(&store), vec![2, 3]);
+    }
+
+    #[test]
+    fn trimming_to_zero_empties_history_and_leaves_the_toasts() {
+        let mut store = store_of_three();
+        store.notify(arrived(4, "b", wall()), 0, false, Instant::now(), &limits());
+        store.trim_history(0);
+
+        assert!(store.history().is_empty());
+        assert_eq!(store.toasts().len(), 1);
     }
 
     #[test]
@@ -2088,7 +2263,7 @@ mod tests {
             toast_max_stack: 0,
             ..limits()
         };
-        store.notify(notification(1, "app-a", now), 0, false, now, &limits);
+        store.notify(notification(1, "app-a"), 0, false, now, &limits);
         assert!(store.toasts().is_empty());
         // History is unaffected by the toast-stack limit.
         assert_eq!(store.history().len(), 1);
@@ -2103,8 +2278,8 @@ mod tests {
         let now = Instant::now();
         let mut store = Store::new();
         let limits = limits();
-        store.notify(notification(1, "app-a", now), 0, false, now, &limits);
-        store.notify(notification(2, "app-b", now), 0, false, now, &limits);
+        store.notify(notification(1, "app-a"), 0, false, now, &limits);
+        store.notify(notification(2, "app-b"), 0, false, now, &limits);
 
         assert!(store.dismiss_toast(1));
         let ids: Vec<u32> = store.toasts().iter().map(|t| t.notification.id).collect();
@@ -2118,7 +2293,7 @@ mod tests {
         let now = Instant::now();
         let mut store = Store::new();
         let limits = limits(); // toast_idle_ms: 5000
-        store.notify(notification(1, "app-a", now), 0, false, now, &limits);
+        store.notify(notification(1, "app-a"), 0, false, now, &limits);
 
         let too_soon = now + Duration::from_millis(4999);
         assert!(store.expire_toasts(too_soon, &limits).is_empty());
@@ -2140,7 +2315,7 @@ mod tests {
             toast_envelope_ms: 1350,
             ..limits()
         };
-        store.notify(notification(1, "app-a", now), 0, false, now, &limits);
+        store.notify(notification(1, "app-a"), 0, false, now, &limits);
 
         let rest_over = now + Duration::from_millis(5000);
         assert!(
@@ -2165,7 +2340,7 @@ mod tests {
             ..limits()
         };
         store.notify(
-            notification_with_urgency(1, "app-a", Urgency::Critical, now),
+            notification_with_urgency(1, "app-a", Urgency::Critical),
             0,
             false,
             now,
@@ -2183,7 +2358,7 @@ mod tests {
         let mut store = Store::new();
         let limits = limits();
         store.notify(
-            notification_with_urgency(1, "app-a", Urgency::Critical, now),
+            notification_with_urgency(1, "app-a", Urgency::Critical),
             0,
             false,
             now,
@@ -2201,8 +2376,8 @@ mod tests {
         let now = Instant::now();
         let mut store = Store::new();
         let limits = limits();
-        store.notify(notification(1, "app-a", now), 0, false, now, &limits);
-        store.notify(notification(2, "app-b", now), 0, false, now, &limits);
+        store.notify(notification(1, "app-a"), 0, false, now, &limits);
+        store.notify(notification(2, "app-b"), 0, false, now, &limits);
 
         let paused_at = now + Duration::from_secs(1);
         store.pause_toast(1, paused_at);
@@ -2272,8 +2447,8 @@ mod tests {
     fn dismissing_from_the_centre_removes_the_history_entry() {
         let now = Instant::now();
         let mut store = Store::new();
-        store.notify(notification(1, "slack", now), 0, true, now, &limits());
-        store.notify(notification(2, "mail", now), 0, true, now, &limits());
+        store.notify(notification(1, "slack"), 0, true, now, &limits());
+        store.notify(notification(2, "mail"), 0, true, now, &limits());
 
         assert!(store.dismiss_notification(1));
         assert_eq!(
@@ -2287,7 +2462,7 @@ mod tests {
     fn dismissing_from_the_centre_also_takes_the_card_off_screen() {
         let now = Instant::now();
         let mut store = Store::new();
-        store.notify(notification(1, "slack", now), 0, false, now, &limits());
+        store.notify(notification(1, "slack"), 0, false, now, &limits());
 
         assert!(store.dismiss_notification(1));
         assert!(
@@ -2301,7 +2476,7 @@ mod tests {
     fn dismissing_an_unknown_id_reports_nothing_was_removed() {
         let now = Instant::now();
         let mut store = Store::new();
-        store.notify(notification(1, "slack", now), 0, true, now, &limits());
+        store.notify(notification(1, "slack"), 0, true, now, &limits());
 
         assert!(
             !store.dismiss_notification(99),
@@ -2315,10 +2490,10 @@ mod tests {
     fn clear_all_empties_history_and_the_stack_and_reports_every_id() {
         let now = Instant::now();
         let mut store = Store::new();
-        store.notify(notification(1, "slack", now), 0, false, now, &limits());
-        store.notify(notification(2, "mail", now), 0, false, now, &limits());
+        store.notify(notification(1, "slack"), 0, false, now, &limits());
+        store.notify(notification(2, "mail"), 0, false, now, &limits());
         // Suppressed: in history, never on the toast stack.
-        store.notify(notification(3, "cal", now), 0, true, now, &limits());
+        store.notify(notification(3, "cal"), 0, true, now, &limits());
 
         let mut ids = store.clear_all();
         ids.sort_unstable();
@@ -2335,8 +2510,8 @@ mod tests {
             history_cap: 1,
             ..limits()
         };
-        store.notify(notification(1, "slack", now), 0, false, now, &tight);
-        store.notify(notification(2, "mail", now), 0, false, now, &tight);
+        store.notify(notification(1, "slack"), 0, false, now, &tight);
+        store.notify(notification(2, "mail"), 0, false, now, &tight);
 
         let mut ids = store.clear_all();
         ids.sort_unstable();

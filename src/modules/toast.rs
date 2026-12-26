@@ -702,6 +702,8 @@ fn pills_row<'a>(
 
 #[cfg(test)]
 mod tests {
+    use std::time::SystemTime;
+
     use super::*;
 
     fn theme() -> Theme {
@@ -726,7 +728,7 @@ mod tests {
             expire_timeout,
             transient: false,
             resident: false,
-            posted_at: Instant::now(),
+            posted_at: SystemTime::UNIX_EPOCH,
         }
     }
 

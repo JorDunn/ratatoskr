@@ -570,7 +570,7 @@ fn clear_all_row<'a>(theme: &Theme) -> Element<'a, Message> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
+    use std::time::{Instant, SystemTime};
 
     use super::*;
     use crate::store::{Action as StoreAction, Limits, Urgency};
@@ -593,7 +593,7 @@ mod tests {
         }
     }
 
-    fn notification(id: u32, app_name: &str, now: Instant) -> Notification {
+    fn notification(id: u32, app_name: &str) -> Notification {
         Notification {
             id,
             app_name: app_name.to_string(),
@@ -606,7 +606,7 @@ mod tests {
             expire_timeout: -1,
             transient: false,
             resident: false,
-            posted_at: now,
+            posted_at: SystemTime::UNIX_EPOCH,
         }
     }
 
@@ -616,7 +616,7 @@ mod tests {
         let now = Instant::now();
         let mut store = Store::new();
         for (id, app) in apps {
-            store.notify(notification(*id, app, now), 0, true, now, &limits());
+            store.notify(notification(*id, app), 0, true, now, &limits());
         }
         store
     }
@@ -1009,7 +1009,7 @@ mod tests {
     fn store_with_action(resident: bool) -> Store {
         let now = Instant::now();
         let mut store = Store::new();
-        let mut notification = notification(1, "slack", now);
+        let mut notification = notification(1, "slack");
         notification.resident = resident;
         notification.actions = vec![StoreAction {
             key: "reply".to_string(),
