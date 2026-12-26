@@ -294,6 +294,10 @@ session. Surfaces do draw on one (confirmed by Jordan, 2026-12-25).
   - Transient notifications are never written. Deleted text is overwritten
     (`secure_delete`, and the write-ahead log is emptied after each removal).
   - `history::UPGRADES` is permanent: only add steps to its end.
+  - A failed write is never dropped: `history::Waiting` keeps it, and the
+    thread tries again before the next change and once a minute. That is the
+    one timer in this crate's own threads, and it runs only while something is
+    waiting.
   - Without a usable database, one warning is logged and history stays in
     memory.
   - Tests pass a temporary folder as `history::Place`. Never open the real
@@ -334,7 +338,7 @@ nests each module's enum. The pattern is documented in saola-panel's
 - No panics — no `panic!`/`unwrap`/`expect` on any runtime path.
 - An absent service renders nothing rather than killing the process.
 - Every module maps to a signal, never a poll; nothing ticks without a
-  documented exception.
+  documented exception (the retry in "History on disk" is one).
 - Time is always injected, never read inside the store — this is what
   keeps expiry, history age and DND logic unit-testable. `Instant` for
   toast timing; `SystemTime` (`Notification::posted_at`) for history age.

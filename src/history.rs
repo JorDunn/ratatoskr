@@ -24,6 +24,15 @@
 //! why and ends. Later sends then fail, which is ignored, and history lives in
 //! memory only.
 //!
+//! A write can also fail while the daemon runs: the disk is full, or another
+//! program holds the write lock for more than five seconds. A lost delete would
+//! bring private text back at the next start, so nothing is dropped. What could
+//! not be written is kept in [`Waiting`] and tried again before the next
+//! change, or after [`RETRY_AFTER`] if none comes. That wait is the one
+//! exception to the rule that nothing here ticks, and it runs only while
+//! something has to be done again. If the daemon stops first, what is waiting
+//! is lost.
+//!
 //! # Deleted text
 //!
 //! Notifications can hold private text, so a delete has to be real.
@@ -31,9 +40,11 @@
 //! file. The write-ahead log (`state.db-wal`) still has the old pages then, so
 //! it is emptied after each removal and once at the start.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::iter;
 #[cfg(test)]
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
@@ -45,6 +56,10 @@ use crate::store::{Change, EntryKey, SavedNotification, SavedRows, Urgency};
 
 /// The app's folder in the Midgard state folder.
 const APP: &str = "ratatoskr";
+
+/// How long to wait before a write that failed, or a write-ahead log that could
+/// not be emptied, is tried again with no new change.
+const RETRY_AFTER: Duration = Duration::from_secs(60);
 
 /// The steps that make the tables. Released steps are permanent: never change,
 /// reorder or remove one, only add to the end.
@@ -127,21 +142,46 @@ impl History {
 /// store until `main.rs` drops its [`History`].
 fn run(place: &Place, inbox: &mpsc::Receiver<Change>, loaded: oneshot::Sender<SavedRows>) {
     // Returning drops `loaded`, which tells the other side that nothing comes.
-    let Some((mut log, rows)) = Log::open(place) else {
+    let Some((log, rows)) = Log::open(place) else {
         return;
     };
     let _ = loaded.send(rows);
-    log.empty_wal_if_needed();
+    serve(log, inbox, RETRY_AFTER);
+}
 
-    while let Ok(change) = inbox.recv() {
-        log.apply(change);
-        // All that is waiting first, so that a burst empties the write-ahead
-        // log once and not after each change.
-        for change in inbox.try_iter() {
-            log.apply(change);
+fn serve(mut log: Log, inbox: &mpsc::Receiver<Change>, retry_after: Duration) {
+    log.follow([]);
+    loop {
+        let next = if log.is_behind() {
+            inbox.recv_timeout(retry_after)
+        } else {
+            inbox.recv().map_err(RecvTimeoutError::from)
+        };
+        match next {
+            // Everything that has arrived goes into one write, so a burst
+            // empties the write-ahead log once.
+            Ok(change) => log.follow(iter::once(change).chain(inbox.try_iter())),
+            Err(RecvTimeoutError::Timeout) => log.follow([]),
+            Err(RecvTimeoutError::Disconnected) => break,
         }
-        log.empty_wal_if_needed();
     }
+    if log.is_behind() {
+        log.follow([]);
+    }
+}
+
+/// The changes that are not on disk yet, by row.
+///
+/// This is a goal and not a queue: only the last state of a row counts. So it
+/// holds no more text than history itself, however long the disk is full.
+/// Writing it means deleting first and saving after that, which gives the same
+/// result as the changes in their own order.
+#[derive(Default)]
+struct Waiting {
+    /// Delete all rows that are on disk.
+    clear: bool,
+    remove: BTreeSet<i64>,
+    save: BTreeMap<i64, SavedNotification>,
 }
 
 /// The open database.
@@ -151,11 +191,16 @@ struct Log {
     /// so entry `n` gets row `newest_old_row + n`: after all old ones, in the
     /// order of arrival.
     newest_old_row: i64,
+    /// The highest row id that was ever written. Rows above it are not on
+    /// disk, so there is nothing to delete.
+    newest_row: i64,
+    waiting: Waiting,
     /// Whether the write-ahead log may hold deleted text.
     wal_needs_emptying: bool,
-    /// Whether a failed change was logged. A full disk would otherwise fill
-    /// the journal too.
-    warned: bool,
+    /// Whether a failed save, and a failed delete, was logged since the last
+    /// one that worked. A full disk would otherwise fill the journal too.
+    warned_save: bool,
+    warned_delete: bool,
 }
 
 impl Log {
@@ -181,12 +226,16 @@ impl Log {
 
         match prepare(&database) {
             Ok(rows) => {
+                let newest_old_row = rows.last().map_or(0, |(row, _)| *row);
                 let log = Self {
                     database,
-                    newest_old_row: rows.last().map_or(0, |(row, _)| *row),
+                    newest_old_row,
+                    newest_row: newest_old_row,
+                    waiting: Waiting::default(),
                     // The last run may have been killed right after a delete.
                     wal_needs_emptying: true,
-                    warned: false,
+                    warned_save: false,
+                    warned_delete: false,
                 };
                 Some((log, rows))
             }
@@ -200,29 +249,131 @@ impl Log {
         }
     }
 
-    fn apply(&mut self, change: Change) {
-        let deletes = !matches!(change, Change::Save(..));
-        match self.write(change) {
-            Ok(()) => self.wal_needs_emptying |= deletes,
-            Err(error) => self.warn(&error),
+    /// Writes `changes`, after whatever could not be written before.
+    fn follow(&mut self, changes: impl IntoIterator<Item = Change>) {
+        for change in changes {
+            self.note(change);
+        }
+        // Only with the deletes done: a row may have to go before a new
+        // version of it is saved.
+        if self.delete_waiting() {
+            self.save_waiting();
+        }
+        self.empty_wal_if_needed();
+    }
+
+    /// Whether something has to be tried again.
+    fn is_behind(&self) -> bool {
+        let Waiting {
+            clear,
+            remove,
+            save,
+        } = &self.waiting;
+        *clear || !remove.is_empty() || !save.is_empty() || self.wal_needs_emptying
+    }
+
+    fn note(&mut self, change: Change) {
+        match change {
+            Change::Save(key, entry) => {
+                self.waiting.save.insert(self.row(key), entry);
+            }
+            Change::Remove(keys) => {
+                for key in keys {
+                    let row = self.row(key);
+                    self.waiting.save.remove(&row);
+                    if !self.waiting.clear && row <= self.newest_row {
+                        self.waiting.remove.insert(row);
+                    }
+                }
+            }
+            Change::Clear => {
+                self.waiting = Waiting {
+                    clear: true,
+                    ..Waiting::default()
+                };
+            }
         }
     }
 
-    fn write(&mut self, change: Change) -> rusqlite::Result<()> {
-        match change {
-            Change::Save(key, entry) => {
-                let mut save = self.database.prepare_cached(
-                    "INSERT INTO notification (id, app_name, title, body, urgency, arrived_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                     ON CONFLICT (id) DO UPDATE SET
-                         app_name = excluded.app_name,
-                         title = excluded.title,
-                         body = excluded.body,
-                         urgency = excluded.urgency,
-                         arrived_at = excluded.arrived_at",
-                )?;
+    /// Does the waiting deletes. Returns whether none is left.
+    fn delete_waiting(&mut self) -> bool {
+        if !self.waiting.clear && self.waiting.remove.is_empty() {
+            return true;
+        }
+        match self.try_deleting() {
+            Ok(()) => {
+                self.waiting.clear = false;
+                self.waiting.remove.clear();
+                self.wal_needs_emptying = true;
+                self.warned_delete = false;
+                true
+            }
+            Err(error) => {
+                if !self.warned_delete {
+                    self.warned_delete = true;
+                    tracing::warn!(
+                        "ratatoskr: could not delete notifications from the saved history — \
+                         they are still on disk, trying again until it works: {error}"
+                    );
+                }
+                false
+            }
+        }
+    }
+
+    fn try_deleting(&mut self) -> rusqlite::Result<()> {
+        // One transaction: a lowered cap can remove hundreds of rows.
+        let transaction = self.database.transaction()?;
+        if self.waiting.clear {
+            transaction.execute("DELETE FROM notification", [])?;
+        } else {
+            let mut remove =
+                transaction.prepare_cached("DELETE FROM notification WHERE id = ?1")?;
+            for row in &self.waiting.remove {
+                remove.execute([row])?;
+            }
+        }
+        transaction.commit()
+    }
+
+    fn save_waiting(&mut self) {
+        let Some((&newest, _)) = self.waiting.save.last_key_value() else {
+            return;
+        };
+        match self.try_saving() {
+            Ok(()) => {
+                self.waiting.save.clear();
+                self.newest_row = self.newest_row.max(newest);
+                self.warned_save = false;
+            }
+            Err(error) => {
+                if !self.warned_save {
+                    self.warned_save = true;
+                    tracing::warn!(
+                        "ratatoskr: could not save notifications to the saved history — \
+                         trying again until it works: {error}"
+                    );
+                }
+            }
+        }
+    }
+
+    fn try_saving(&mut self) -> rusqlite::Result<()> {
+        let transaction = self.database.transaction()?;
+        {
+            let mut save = transaction.prepare_cached(
+                "INSERT INTO notification (id, app_name, title, body, urgency, arrived_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (id) DO UPDATE SET
+                     app_name = excluded.app_name,
+                     title = excluded.title,
+                     body = excluded.body,
+                     urgency = excluded.urgency,
+                     arrived_at = excluded.arrived_at",
+            )?;
+            for (row, entry) in &self.waiting.save {
                 save.execute(params![
-                    self.row(key),
+                    row,
                     entry.app_name,
                     entry.summary,
                     entry.body,
@@ -230,24 +381,8 @@ impl Log {
                     to_millis(entry.posted_at),
                 ])?;
             }
-            Change::Remove(keys) => {
-                let rows: Vec<i64> = keys.into_iter().map(|key| self.row(key)).collect();
-                // One transaction: a lowered cap can remove hundreds of rows.
-                let transaction = self.database.transaction()?;
-                {
-                    let mut remove =
-                        transaction.prepare_cached("DELETE FROM notification WHERE id = ?1")?;
-                    for row in rows {
-                        remove.execute([row])?;
-                    }
-                }
-                transaction.commit()?;
-            }
-            Change::Clear => {
-                self.database.execute("DELETE FROM notification", [])?;
-            }
         }
-        Ok(())
+        transaction.commit()
     }
 
     fn row(&self, key: EntryKey) -> i64 {
@@ -258,8 +393,8 @@ impl Log {
     }
 
     /// Copies the write-ahead log into the database and cuts it to nothing.
-    /// Another program that is reading the file can prevent that; the next
-    /// change then tries again.
+    /// Another program that is reading the file can prevent that; then it is
+    /// tried again like a write that failed.
     fn empty_wal_if_needed(&mut self) {
         if !self.wal_needs_emptying {
             return;
@@ -271,17 +406,15 @@ impl Log {
             });
         match blocked {
             Ok(blocked) => self.wal_needs_emptying = blocked,
-            Err(error) => self.warn(&error),
-        }
-    }
-
-    fn warn(&mut self, error: &rusqlite::Error) {
-        if !self.warned {
-            self.warned = true;
-            tracing::warn!(
-                "ratatoskr: could not update the saved history (later failures are not \
-                 logged): {error}"
-            );
+            Err(error) => {
+                if !self.warned_delete {
+                    self.warned_delete = true;
+                    tracing::warn!(
+                        "ratatoskr: could not empty the write-ahead log of the saved history — \
+                         deleted text may still be in it, trying again until it works: {error}"
+                    );
+                }
+            }
         }
     }
 }
@@ -500,13 +633,11 @@ mod tests {
             let place = Place::Folder(folder.0.clone());
             let mut log = Log::open(&place).expect("a database").0;
 
-            log.apply(Change::Save(New(1), long));
-            log.apply(save(New(2), "another"));
-            log.empty_wal_if_needed();
+            log.follow([Change::Save(New(1), long)]);
+            log.follow([save(New(2), "another")]);
             assert!(folder.holds(SECRET), "the premise of this test");
 
-            log.apply(delete);
-            log.empty_wal_if_needed();
+            log.follow([delete]);
             assert!(!folder.holds(SECRET));
             let wal = std::fs::metadata(folder.app().join("state.db-wal"));
             assert_eq!(wal.expect("the log of an open database").len(), 0);
@@ -563,10 +694,10 @@ mod tests {
             .expect("the table is there");
         let log = crate::tests::warnings_logged_by(|| {
             for change in three() {
-                open.apply(change);
+                open.follow([change]);
             }
         });
-        assert_eq!(log.matches("could not update").count(), 1, "{log}");
+        assert_eq!(log.matches("could not save").count(), 1, "{log}");
         drop(open);
 
         let log = warnings_of(&place, three());
@@ -577,5 +708,138 @@ mod tests {
         let log = warnings_of(&unusable, three());
         assert_eq!(log.matches("WARN").count(), 1, "{log}");
         assert!(log.contains("in memory only"), "{log}");
+    }
+
+    /// An open database whose writes give up at once when another program
+    /// holds the lock, and a connection that can be that other program.
+    fn open_two(folder: &Folder) -> (Log, rusqlite::Connection) {
+        let (log, _) = Log::open(&Place::Folder(folder.0.clone())).expect("a database");
+        log.database
+            .busy_timeout(Duration::from_millis(1))
+            .expect("a timeout");
+        let other = rusqlite::Connection::open(folder.app().join("state.db"));
+        (log, other.expect("a second connection"))
+    }
+
+    fn sql(connection: &rusqlite::Connection, text: &str) {
+        connection.execute_batch(text).expect("valid SQL");
+    }
+
+    #[test]
+    fn a_delete_that_failed_is_done_before_the_next_change() {
+        for delete in [Change::Clear, Change::Remove(vec![Restored(1)])] {
+            let folder = Folder::new();
+            folder.run(vec![save(New(1), "private")]);
+            let (mut log, other) = open_two(&folder);
+
+            sql(&other, "BEGIN IMMEDIATE");
+            log.follow([delete]);
+            sql(&other, "COMMIT");
+            log.follow([save(New(1), "later")]);
+            drop((log, other));
+
+            assert_eq!(summaries(&folder.run(vec![])), ["later"]);
+        }
+    }
+
+    #[test]
+    fn changes_made_while_nothing_can_be_written_keep_their_order() {
+        let folder = Folder::new();
+        folder.run(vec![save(New(1), "old")]);
+        let (mut log, other) = open_two(&folder);
+
+        sql(&other, "BEGIN IMMEDIATE");
+        log.follow([save(New(1), "cleared")]);
+        log.follow([Change::Clear]);
+        log.follow([save(New(2), "kept"), save(New(3), "dismissed")]);
+        log.follow([Change::Remove(vec![New(3)])]);
+        log.follow([save(New(4), "newest"), save(New(2), "kept, updated")]);
+        sql(&other, "COMMIT");
+        log.follow([]);
+        drop((log, other));
+
+        let rows = folder.run(vec![]);
+        assert_eq!(summaries(&rows), ["kept, updated", "newest"]);
+    }
+
+    #[test]
+    fn a_failed_delete_is_done_later_with_no_new_change() {
+        let folder = Folder::new();
+        folder.run(vec![save(New(1), "private")]);
+        let (log, other) = open_two(&folder);
+        sql(&other, "BEGIN IMMEDIATE");
+
+        let (sender, inbox) = mpsc::channel();
+        let thread = thread::spawn(move || serve(log, &inbox, Duration::from_millis(5)));
+        sender.send(Change::Clear).expect("the inbox is open");
+        // Time for the first try, and for some more, to fail.
+        thread::sleep(Duration::from_millis(50));
+        sql(&other, "COMMIT");
+
+        let count = || {
+            let count = "SELECT count(*) FROM notification";
+            other.query_row(count, [], |row| row.get::<_, i64>(0))
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while count() != Ok(0) && std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(count(), Ok(0));
+
+        drop(sender);
+        thread.join().expect("the thread ends with its channel");
+    }
+
+    #[test]
+    fn a_failed_delete_is_tried_once_more_at_the_end() {
+        let folder = Folder::new();
+        folder.run(vec![save(New(1), "private")]);
+        let (mut log, other) = open_two(&folder);
+        sql(&other, "BEGIN IMMEDIATE");
+        log.follow([Change::Clear]);
+        sql(&other, "COMMIT");
+
+        let (sender, inbox) = mpsc::channel();
+        drop(sender);
+        serve(log, &inbox, RETRY_AFTER);
+        assert!(folder.run(vec![]).is_empty());
+    }
+
+    #[test]
+    fn a_failed_delete_is_logged_after_a_failed_save() {
+        let folder = Folder::new();
+        folder.run(vec![save(New(1), "private")]);
+        let (mut log, other) = open_two(&folder);
+        sql(&other, "BEGIN IMMEDIATE");
+        let mut follow = |change| crate::tests::warnings_logged_by(|| log.follow([change]));
+
+        assert!(follow(save(New(1), "one")).contains("could not save"));
+        assert_eq!(follow(save(New(2), "two")), "");
+        let warning = follow(Change::Remove(vec![Restored(1)]));
+        assert!(warning.contains("could not delete"), "{warning}");
+        assert_eq!(follow(Change::Clear), "", "one warning until it works");
+
+        sql(&other, "COMMIT");
+        assert_eq!(follow(save(New(3), "three")), "");
+        sql(&other, "BEGIN IMMEDIATE");
+        let warning = follow(Change::Clear);
+        assert!(warning.contains("could not delete"), "{warning}");
+    }
+
+    /// An open read keeps the write-ahead log from being emptied.
+    #[test]
+    fn a_blocked_write_ahead_log_is_emptied_later() {
+        const SECRET: &str = "the-code-is-4711";
+        let folder = Folder::new();
+        let (mut log, other) = open_two(&folder);
+        log.follow([save(New(1), SECRET)]);
+
+        sql(&other, "BEGIN; SELECT count(*) FROM notification");
+        log.follow([Change::Clear]);
+        assert!(folder.holds(SECRET), "the premise of this test");
+        sql(&other, "COMMIT");
+
+        log.follow([save(New(2), "another")]);
+        assert!(!folder.holds(SECRET));
     }
 }

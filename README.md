@@ -202,10 +202,24 @@ restart of the daemon or the computer.
 - **For how long:** as long as it is in history (see "History limits," above).
 - **How to clear it:** use "Clear all" in the notification centre, or call
   `DismissAll()`. To delete one notification, click it in the centre. Deleted
-  text is overwritten in the files, not only marked as deleted.
+  text is overwritten in the files, not only marked as deleted. Text that an
+  app replaced with an update can stay in `state.db-wal` until the next
+  notification is deleted or the daemon starts again.
 - **How to turn it off:** set `history-cap = 0`. This deletes what is stored,
   at once or at the next start, and the centre then stays empty. There is no
   setting that keeps history in memory only.
+
+  **Check the log after you edit `config.toml`.** A `history-cap` that is not
+  a valid number counts as the default, 100, and so does the whole file when it
+  has a syntax error at start-up, also one in another app's table. With `0`
+  set, notifications are then stored again. With a cap above 100 set, all but
+  the newest 100 are deleted for good. The daemon logs a warning.
+
+If a change cannot be written (the disk is full, or another program holds the
+database), the daemon logs a warning and tries again: with the next change, and
+once a minute until it works. If it stops before that, the change is lost. A
+notification you deleted is then still on disk, and is back in the centre at
+the next start.
 
 If the database cannot be used, the daemon logs one warning and keeps history
 in memory until it stops. A damaged database is moved to
